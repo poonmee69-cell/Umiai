@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#070A14"
+    android:gravity="center"
+    android:orientation="vertical"
+    android:padding="24dp">
+
+    <ImageView
+        android:layout_width="200dp"
+        android:layout_height="200dp"
+        android:contentDescription="Umi AI Avatar"
+        android:scaleType="centerCrop"
+        android:src="@drawable/lumi_avatar" />
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="20dp"
+        android:text="⏰ Umi AI ปลุกแล้วค่ะ!"
+        android:textColor="#7DD3FC"
+        android:textSize="24sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/alarmLabelText"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:text="ตื่นได้แล้วนะคะ"
+        android:textColor="#E2E8F0"
+        android:textSize="16sp" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="28dp"
+        android:orientation="horizontal">
+
+        <Button
+            android:id="@+id/snooze15Btn"
+            android:layout_width="0dp"
+            android:layout_height="54dp"
+            android:layout_weight="1"
+            android:backgroundTint="#1E293B"
+            android:text="😴 อีก 15 นาที"
+            android:textColor="#F8FAFC" />
+
+        <Button
+            android:id="@+id/snooze30Btn"
+            android:layout_width="0dp"
+            android:layout_height="54dp"
+            android:layout_marginStart="10dp"
+            android:layout_weight="1"
+            android:backgroundTint="#1E293B"
+            android:text="😴 อีก 30 นาที"
+            android:textColor="#F8FAFC" />
+    </LinearLayout>
+
+    <Button
+        android:id="@+id/voiceSnoozeBtn"
+        android:layout_width="match_parent"
+        android:layout_height="58dp"
+        android:layout_marginTop="12dp"
+        android:backgroundTint="#6366F1"
+        android:text="🎤 สั่งเลื่อนปลุกด้วยเสียง"
+        android:textColor="#FFFFFF"
+        android:textSize="15sp"
+        android:textStyle="bold" />
+
+    <Button
+        android:id="@+id/dismissAlarmBtn"
+        android:layout_width="match_parent"
+        android:layout_height="58dp"
+        android:layout_marginTop="12dp"
+        android:backgroundTint="#38BDF8"
+        android:text="☀️ ตื่นแล้ว ปิดปลุก"
+        android:textColor="#06101F"
+        android:textSize="15sp"
+        android:textStyle="bold" />
+</LinearLayout>
