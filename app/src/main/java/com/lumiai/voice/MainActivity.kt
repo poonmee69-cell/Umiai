@@ -540,9 +540,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     private fun appendLog(line: String) {
         val prev = chatLog.text.toString()
-        chatLog.text = if (prev.isEmpty()) line else "$prev
+        chatLog.text = if (prev.isEmpty()) line else "$prev\n\n$line"
 
-$line"
+
     }
 
     private fun requestRuntimePermissionsIfNeeded() {
