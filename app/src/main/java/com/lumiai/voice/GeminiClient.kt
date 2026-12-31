@@ -25,7 +25,7 @@ object GeminiClient {
         apiKey: String,
         userPrompt: String,
         persona: String = DEFAULT_PERSONA,
-        model: String = "gemini-2.5-flash"
+        model: String = "gemini-3.5-flash"
     ): Result<String> = withContext(Dispatchers.IO) {
         try {
             val url =
