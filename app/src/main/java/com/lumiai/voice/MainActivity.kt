@@ -1,12 +1,18 @@
 package com.lumiai.voice
 
 import android.Manifest
+import android.animation.ObjectAnimator
+import android.animation.ValueAnimator
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.content.BroadcastReceiver
 import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -15,12 +21,17 @@ import android.os.Looper
 import android.provider.AlarmClock
 import android.provider.MediaStore
 import android.provider.Settings
+import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
@@ -33,32 +44,67 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.util.Calendar
 import java.util.Locale
 
 class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     private lateinit var statusText: TextView
+    private lateinit var modelBadge: TextView
     private lateinit var chatLog: TextView
+    private lateinit var chatScroll: ScrollView
     private lateinit var chatBanner: TextView
     private lateinit var micBtn: Button
     private lateinit var replyChatBtn: Button
+    private lateinit var visionBtn: Button
     private lateinit var sharePhotoBtn: Button
     private lateinit var weatherBtn: Button
     private lateinit var permissionBtn: Button
     private lateinit var settingsBtn: Button
-
-    private var tts: TextToSpeech? = null
-    private var isListeningForChatReply = false
-    private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
-    private val weatherHandler = Handler(Looper.getMainLooper())
-    private var lastAlertSignature = ""
-    private val weatherRunnable = object : Runnable {
+    private lateinit var avatarRig: FrameLayout
+    private lateinit var imgIdle: ImageView
+    private lateinit var imgBlink: ImageView
+    private lateinit var imgTalk: ImageView
+    private var isAnimatingTalk = false
+    private var breathAnimY: ObjectAnimator? = null
+    private var breathAnimScale: ObjectAnimator? = null
+    private val blinkRunnable = object : Runnable {
         override fun run() {
-            checkWeather(announceOnlyIfRainOrSnow = true)
-            weatherHandler.postDelayed(this, 30 * 60 * 1000L)
+            if (!isAnimatingTalk) {
+                imgBlink.alpha = 1f
+                imgTalk.alpha = 0f
+                mainHandler.postDelayed({
+                    if (!isAnimatingTalk) imgBlink.alpha = 0f
+                }, 150L)
+            }
+            val nextDelay = 2800L + (Math.random() * 2600L).toLong()
+            mainHandler.postDelayed(this, nextDelay)
         }
     }
+    private var mouthOpen = false
+    private val mouthRunnable = object : Runnable {
+        override fun run() {
+            if (!isAnimatingTalk) return
+            mouthOpen = !mouthOpen
+            imgBlink.alpha = 0f
+            imgTalk.alpha = if (mouthOpen) 1f else 0f
+            mainHandler.postDelayed(this, 145L + (Math.random() * 55L).toLong())
+        }
+    }
+
+    private var tts: TextToSpeech? = null
+    private var mediaPlayer: MediaPlayer? = null
+    private var speechRecognizer: SpeechRecognizer? = null
+    private var isListeningForChatReply = false
+    private var afterSpeakAction: (() -> Unit)? = null
+
+    private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var lastAlertSignature = ""
+    private val chatHistory = mutableListOf<ChatTurn>()
 
     private val prefs by lazy { getSharedPreferences("umi_prefs", Context.MODE_PRIVATE) }
 
@@ -67,6 +113,15 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         "ร่าเริงขี้เล่น" to "คุณชื่อยูมิ (Umi) หุ่นยนต์สาวผมบลอนด์ที่ร่าเริง ขี้เล่น อารมณ์ดี พูดภาษาไทยเป็นกันเองและมีมุกน่ารักๆ ตอบกระชับอ่านออกเสียงง่าย",
         "สุภาพมืออาชีพ" to "คุณชื่อยูมิ (Umi) ผู้ช่วย AI หุ่นยนต์สาวผมบลอนด์ที่สุภาพ รอบคอบ พูดภาษาไทยชัดเจนและตรงประเด็น"
     )
+
+    private val geminiVoices = listOf("Aoede", "Kore", "Leda", "Zephyr")
+
+    private val weatherRunnable = object : Runnable {
+        override fun run() {
+            checkWeather(announceOnlyIfRainOrSnow = true)
+            mainHandler.postDelayed(this, 30 * 60 * 1000L)
+        }
+    }
 
     private val chatReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -77,7 +132,18 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             val msg = "[$appName] $sender: $text"
             chatBanner.text = "📩 $msg"
             appendLog("📩 $msg")
-            speak("มีข้อความ $appName จากคุณ $sender ส่งมาว่า $text ค่ะ จะให้ยูมิช่วยตอบกลับไหมคะ")
+
+            val handsFree = prefs.getBoolean("hands_free_reply", true)
+            if (handsFree) {
+                speak(
+                    "มีข้อความ $appName จากคุณ $sender ส่งมาว่า $text ค่ะ พูดคำตอบได้เลยนะคะ หรือพูดว่ายกเลิกถ้าไม่ต้องการตอบค่ะ"
+                ) {
+                    // พูดจบแล้วเปิดไมค์ฟังอัตโนมัติโดยไม่ต้องกดปุ่ม!
+                    startHandsFreeChatReplyListen()
+                }
+            } else {
+                speak("มีข้อความ $appName จากคุณ $sender ส่งมาว่า $text ค่ะ กดปุ่มตอบแชทเพื่อพูดตอบได้นะคะ")
+            }
         }
     }
 
@@ -99,7 +165,16 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 }
             } else {
                 isListeningForChatReply = false
-                statusText.text = "พร้อมคุยและรอข้อความแชทค่ะ"
+                statusText.text = "พร้อมคุยและรอแชทไร้ปุ่มแล้วค่ะ"
+            }
+        }
+
+    private val cameraLauncher =
+        registerForActivityResult(ActivityResultContracts.TakePicturePreview()) { bitmap: Bitmap? ->
+            if (bitmap != null) {
+                analyzeCameraBitmap(bitmap)
+            } else {
+                statusText.text = "ยกเลิกการถ่ายรูปค่ะ"
             }
         }
 
@@ -108,31 +183,49 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         setContentView(R.layout.activity_main)
 
         statusText = findViewById(R.id.statusText)
+        modelBadge = findViewById(R.id.modelBadge)
         chatLog = findViewById(R.id.chatLog)
+        chatScroll = findViewById(R.id.chatScroll)
         chatBanner = findViewById(R.id.lineBanner)
         micBtn = findViewById(R.id.micBtn)
         replyChatBtn = findViewById(R.id.replyLineBtn)
+        visionBtn = findViewById(R.id.visionBtn)
         sharePhotoBtn = findViewById(R.id.sharePhotoBtn)
         weatherBtn = findViewById(R.id.weatherBtn)
         permissionBtn = findViewById(R.id.permissionBtn)
         settingsBtn = findViewById(R.id.settingsBtn)
+        avatarRig = findViewById(R.id.avatarRig)
+        imgIdle = findViewById(R.id.imgIdle)
+        imgBlink = findViewById(R.id.imgBlink)
+        imgTalk = findViewById(R.id.imgTalk)
+        startLivingAnimations()
 
+        updateModelBadge()
         tts = TextToSpeech(this, this)
+        setupInAppSpeechRecognizer()
         requestRuntimePermissionsIfNeeded()
+        loadChatHistory()
 
         micBtn.setOnClickListener {
+            stopSpeaking()
             isListeningForChatReply = false
             startVoiceInput("พูดคุยกับ Umi AI...")
         }
 
         replyChatBtn.setOnClickListener {
+            stopSpeaking()
             val last = LineNotificationListener.lastEvent
             if (last == null) {
-                Toast.makeText(this, "ยังไม่มีข้อความจาก LINE, Messenger หรือ KakaoTalk เข้ามาค่ะ", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "ยังไม่มีข้อความแชทเข้ามาค่ะ", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
             isListeningForChatReply = true
-            startVoiceInput("พูดข้อความที่จะตอบกลับ ${last.appName} (${last.sender})...")
+            startVoiceInput("พูดคำตอบสำหรับ ${last.appName} (${last.sender})...")
+        }
+
+        visionBtn.setOnClickListener {
+            stopSpeaking()
+            launchCameraVision()
         }
 
         sharePhotoBtn.setOnClickListener { showPhotoSharePicker() }
@@ -156,8 +249,84 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             registerReceiver(chatReceiver, filter)
         }
 
-        appendLog("Umi AI: สวัสดีค่ะ รองรับอ่าน/ตอบแชท LINE, Messenger, KakaoTalk ตั้งปลุกด้วยเสียงยูมิ แชร์รูป และแจ้งเตือนฝน/หิมะตกอัตโนมัติแล้วนะคะ")
-        weatherHandler.postDelayed(weatherRunnable, 15_000L)
+        if (chatHistory.isEmpty()) {
+            appendLog("Umi AI v3.0: สวัสดีค่ะ เปิดโหมดตอบแชทไร้ปุ่ม, เสียง AI ธรรมชาติ, กล้องช่วยแปล และจำเรื่องที่คุยให้ครบแล้วนะคะ ✨")
+        }
+        mainHandler.postDelayed(weatherRunnable, 15_000L)
+    }
+
+    private fun updateModelBadge() {
+        val handsFree = prefs.getBoolean("hands_free_reply", true)
+        val cloudVoice = prefs.getBoolean("use_cloud_tts", true)
+        val modeTag = if (handsFree) "ไร้ปุ่ม" else "กดปุ่ม"
+        val voiceTag = if (cloudVoice) "เสียง AI" else "เสียงเครื่อง"
+        modelBadge.text = "v3.0 • ${GeminiClient.DEFAULT_MODEL} • $modeTag • $voiceTag"
+    }
+
+    private fun setupInAppSpeechRecognizer() {
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) return
+        speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
+            setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) {
+                    statusText.text = "🎙️ กำลังฟังคำตอบแชท... พูดได้เลยค่ะ"
+                }
+                override fun onBeginningOfSpeech() {}
+                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onBufferReceived(buffer: ByteArray?) {}
+                override fun onEndOfSpeech() {
+                    statusText.text = "กำลังประมวลผลคำพูด..."
+                }
+                override fun onError(error: Int) {
+                    isListeningForChatReply = false
+                    statusText.text = "พร้อมคุยและรอแชทไร้ปุ่มแล้วค่ะ"
+                }
+                override fun onResults(results: Bundle?) {
+                    isListeningForChatReply = false
+                    val spoken = results
+                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        ?.firstOrNull()
+                        ?.trim()
+                        .orEmpty()
+                    if (spoken.isEmpty()) {
+                        statusText.text = "พร้อมคุยและรอแชทไร้ปุ่มแล้วค่ะ"
+                        return
+                    }
+                    if (spoken.contains("ยกเลิก") || spoken.contains("ไม่ต้องตอบ") || spoken == "ข้าม") {
+                        appendLog("Umi AI: ยกเลิกการตอบแชทค่ะ")
+                        speak("รับทราบค่ะ ยกเลิกการตอบแชทแล้วนะคะ")
+                    } else {
+                        handleChatVoiceReply(spoken)
+                    }
+                }
+                override fun onPartialResults(partialResults: Bundle?) {}
+                override fun onEvent(eventType: Int, params: Bundle?) {}
+            })
+        }
+    }
+
+    private fun startHandsFreeChatReplyListen() {
+        mainHandler.post {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                statusText.text = "ยังไม่ได้อนุญาตไมโครโฟนค่ะ"
+                return@post
+            }
+            if (speechRecognizer == null) {
+                isListeningForChatReply = true
+                startVoiceInput("พูดคำตอบแชท...")
+                return@post
+            }
+            try {
+                isListeningForChatReply = true
+                val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, "th-TH")
+                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                }
+                speechRecognizer?.startListening(i)
+            } catch (_: Exception) {
+                isListeningForChatReply = false
+            }
+        }
     }
 
     override fun onInit(status: Int) {
@@ -165,12 +334,119 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             tts?.language = Locale("th", "TH")
             tts?.setPitch(1.12f)
             tts?.setSpeechRate(1.02f)
+            tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(utteranceId: String?) {}
+                override fun onDone(utteranceId: String?) {
+                    mainHandler.post {
+                        stopMouthAnimation()
+                        statusText.text = "พร้อมคุยและรอแชทไร้ปุ่มแล้วค่ะ"
+                        val cb = afterSpeakAction
+                        afterSpeakAction = null
+                        cb?.invoke()
+                    }
+                }
+                @Deprecated("Deprecated in Java")
+                override fun onError(utteranceId: String?) {
+                    mainHandler.post {
+                        stopMouthAnimation()
+                        statusText.text = "พร้อมคุยและรอแชทไร้ปุ่มแล้วค่ะ"
+                        afterSpeakAction = null
+                    }
+                }
+            })
         }
     }
 
-    private fun speak(text: String) {
+
+    private fun startLivingAnimations() {
+        avatarRig.pivotY = resources.displayMetrics.heightPixels.toFloat()
+        breathAnimY = ObjectAnimator.ofFloat(avatarRig, "translationY", 0f, -10f, 0f).apply {
+            duration = 4200L
+            repeatCount = ValueAnimator.INFINITE
+            start()
+        }
+        breathAnimScale = ObjectAnimator.ofFloat(avatarRig, "scaleY", 1f, 1.012f, 1f).apply {
+            duration = 4200L
+            repeatCount = ValueAnimator.INFINITE
+            start()
+        }
+        mainHandler.postDelayed(blinkRunnable, 2200L)
+    }
+
+    private fun startMouthAnimation() {
+        isAnimatingTalk = true
+        mainHandler.removeCallbacks(mouthRunnable)
+        mainHandler.post(mouthRunnable)
+    }
+
+    private fun stopMouthAnimation() {
+        isAnimatingTalk = false
+        mainHandler.removeCallbacks(mouthRunnable)
+        imgTalk.alpha = 0f
+        imgBlink.alpha = 0f
+    }
+
+    private fun stopSpeaking() {
+        afterSpeakAction = null
+        try {
+            mediaPlayer?.stop()
+            mediaPlayer?.release()
+        } catch (_: Exception) {}
+        mediaPlayer = null
+        tts?.stop()
+        stopMouthAnimation()
+    }
+
+    private fun speak(text: String, onComplete: (() -> Unit)? = null) {
+        stopSpeaking()
+        afterSpeakAction = onComplete
         statusText.text = "กำลังพูด..."
-        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "umi_utter")
+        startMouthAnimation()
+
+        val useCloud = prefs.getBoolean("use_cloud_tts", true)
+        val apiKey = prefs.getString("gemini_api_key", "").orEmpty().trim()
+        val voiceName = prefs.getString("gemini_voice", "Aoede") ?: "Aoede"
+
+        if (useCloud && apiKey.isNotEmpty()) {
+            scope.launch {
+                val res = GeminiClient.synthesizeSpeechWav(this@MainActivity, apiKey, text, voiceName)
+                res.onSuccess { wavFile ->
+                    try {
+                        val mp = MediaPlayer().apply {
+                            setDataSource(wavFile.absolutePath)
+                            setOnCompletionListener {
+                                it.release()
+                                if (mediaPlayer === it) mediaPlayer = null
+                                stopMouthAnimation()
+                                statusText.text = "พร้อมคุยและรอแชทไร้ปุ่มแล้วค่ะ"
+                                val cb = afterSpeakAction
+                                afterSpeakAction = null
+                                cb?.invoke()
+                            }
+                            setOnErrorListener { player, _, _ ->
+                                player.release()
+                                if (mediaPlayer === player) mediaPlayer = null
+                                speakWithLocalTts(text)
+                                true
+                            }
+                            prepare()
+                            start()
+                        }
+                        mediaPlayer = mp
+                    } catch (_: Exception) {
+                        speakWithLocalTts(text)
+                    }
+                }.onFailure {
+                    speakWithLocalTts(text)
+                }
+            }
+        } else {
+            speakWithLocalTts(text)
+        }
+    }
+
+    private fun speakWithLocalTts(text: String) {
+        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "umi_utter_${System.currentTimeMillis()}")
     }
 
     private fun startVoiceInput(prompt: String) {
@@ -184,6 +460,40 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             speechLauncher.launch(intent)
         } catch (e: Exception) {
             Toast.makeText(this, "เครื่องนี้ไม่รองรับการรับเสียงพูดค่ะ", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun launchCameraVision() {
+        val apiKey = prefs.getString("gemini_api_key", "").orEmpty().trim()
+        if (apiKey.isEmpty()) {
+            val msg = "กรุณาใส่ Gemini API Key ในปุ่มตั้งค่าก่อนใช้กล้องช่วยแปลนะคะ"
+            appendLog("Umi AI: $msg")
+            speak(msg)
+            return
+        }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.CAMERA), 101)
+            Toast.makeText(this, "กรุณาอนุญาตใช้กล้องแล้วแตะปุ่มกล้องแปลอีกครั้งค่ะ", Toast.LENGTH_SHORT).show()
+            return
+        }
+        cameraLauncher.launch(null)
+    }
+
+    private fun analyzeCameraBitmap(bitmap: Bitmap) {
+        val apiKey = prefs.getString("gemini_api_key", "").orEmpty().trim()
+        statusText.text = "📸 ยูมิกำลังดูรูปและแปลให้ค่ะ..."
+        val baos = ByteArrayOutputStream()
+        bitmap.compress(Bitmap.CompressFormat.JPEG, 82, baos)
+        val bytes = baos.toByteArray()
+
+        scope.launch {
+            val prompt = "ช่วยดูรูปนี้แล้วอธิบายหรือแปลข้อความในรูปเป็นภาษาไทยสั้นๆ เข้าใจง่าย เหมาะสำหรับอ่านออกเสียงให้ฟังค่ะ"
+            val res = GeminiClient.askGeminiVision(apiKey, bytes, prompt, getCurrentPersonaPrompt())
+            val reply = res.getOrElse { "ขอโทษค่ะ วิเคราะห์รูปไม่สำเร็จ (${it.message})" }
+            addMemoryTurn("user", "[ส่งรูปจากกล้องให้ช่วยดู/แปล]")
+            addMemoryTurn("model", reply)
+            appendLog("📸 Umi AI: $reply")
+            speak(reply)
         }
     }
 
@@ -230,21 +540,20 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private fun handleVoiceChat(spoken: String) {
         appendLog("คุณ: $spoken")
 
-        // 0. ตรวจจับคำสั่งเสียงถามฝน/หิมะ/อากาศ
+        if (spoken.contains("ดูรูป") || spoken.contains("แปลป้าย") || spoken.contains("อ่านป้าย") || spoken.contains("ถ่ายรูปแปล")) {
+            launchCameraVision()
+            return
+        }
         if (spoken.contains("ฝน") || spoken.contains("หิมะ") || spoken.contains("อากาศ")) {
             checkWeather(announceOnlyIfRainOrSnow = false)
             return
         }
-
-        // 1. ตรวจจับคำสั่งเสียงส่งรูปเข้าแชท
         val photoResult = tryHandlePhotoShareCommand(spoken)
         if (photoResult != null) {
             appendLog("Umi AI: $photoResult")
             speak(photoResult)
             return
         }
-
-        // 2. ตรวจจับคำสั่งเสียงเลื่อนปลุก / ตั้งปลุก
         val snoozeResult = tryHandleSnoozeCommand(spoken)
         if (snoozeResult != null) {
             appendLog("Umi AI: $snoozeResult")
@@ -260,21 +569,53 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
         val apiKey = prefs.getString("gemini_api_key", "").orEmpty().trim()
         if (apiKey.isEmpty()) {
-            val demo = "รับทราบค่ะคุณพูดว่า $spoken ถ้าอยากให้ยูมิฉลาดตอบได้ทุกเรื่อง กดปุ่มตั้งค่าเพื่อใส่ Gemini API Key ได้เลยนะคะ"
+            val demo = "รับทราบค่ะคุณพูดว่า $spoken ถ้าอยากให้ยูมิฉลาดตอบได้ทุกเรื่องและใช้เสียง AI ธรรมชาติ กดปุ่มตั้งค่าเพื่อใส่ Gemini API Key ได้เลยนะคะ"
             appendLog("Umi AI: $demo")
             speak(demo)
             return
         }
 
         statusText.text = "กำลังคิดคำตอบ..."
+        addMemoryTurn("user", spoken)
         scope.launch {
-            val res = GeminiClient.askGemini(apiKey, spoken, getCurrentPersonaPrompt())
-            val reply = res.getOrElse { "ขอโทษนะคะ เชื่อมต่อ Gemini API ไม่สำเร็จ กรุณาเช็กคีย์ในตั้งค่าค่ะ" }
+            val res = GeminiClient.askGemini(apiKey, spoken, getCurrentPersonaPrompt(), chatHistory)
+            val reply = res.getOrElse { "ขอโทษนะคะ เชื่อมต่อ Gemini API ไม่สำเร็จ (${it.message})" }
+            if (res.isSuccess) addMemoryTurn("model", reply)
             appendLog("Umi AI: $reply")
             speak(reply)
         }
     }
 
+    private fun addMemoryTurn(role: String, text: String) {
+        chatHistory.add(ChatTurn(role, text))
+        while (chatHistory.size > 16) chatHistory.removeAt(0)
+        saveChatHistory()
+    }
+
+    private fun saveChatHistory() {
+        val arr = JSONArray()
+        for (t in chatHistory) {
+            arr.put(JSONObject().put("role", t.role).put("text", t.text))
+        }
+        prefs.edit().putString("chat_history_json", arr.toString()).apply()
+    }
+
+    private fun loadChatHistory() {
+        val raw = prefs.getString("chat_history_json", "").orEmpty()
+        if (raw.isEmpty()) return
+        try {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                val role = obj.optString("role")
+                val text = obj.optString("text")
+                if (role.isNotEmpty() && text.isNotEmpty()) {
+                    chatHistory.add(ChatTurn(role, text))
+                    appendLog((if (role == "user") "คุณ: " else "Umi AI: ") + text)
+                }
+            }
+        } catch (_: Exception) {}
+    }
 
     private fun checkWeather(announceOnlyIfRainOrSnow: Boolean) {
         val loc = WeatherHelper.getBestLastLocation(this)
@@ -480,7 +821,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         val hh = hour.toString().padStart(2, '0')
         val mm = minute.toString().padStart(2, '0')
 
-        // ตั้งปลุกสำรองในแอปนาฬิการะบบด้วยเผื่อเครื่องปิดแอป
         try {
             startActivity(Intent(AlarmClock.ACTION_SET_ALARM).apply {
                 putExtra(AlarmClock.EXTRA_HOUR, hour)
@@ -500,7 +840,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private fun showSettingsDialog() {
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(48, 24, 48, 0)
+            setPadding(48, 24, 48, 8)
         }
         val keyLabel = TextView(this).apply { text = "Gemini API Key (AIza...)" }
         val input = EditText(this).apply {
@@ -509,9 +849,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
         val personaLabel = TextView(this).apply {
             text = "บุคลิกของยูมิ"
-            setPadding(0, 24, 0, 8)
+            setPadding(0, 20, 0, 6)
         }
-        val spinner = Spinner(this).apply {
+        val personaSpinner = Spinner(this).apply {
             adapter = ArrayAdapter(
                 this@MainActivity,
                 android.R.layout.simple_spinner_dropdown_item,
@@ -519,19 +859,59 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             )
             setSelection(prefs.getInt("persona_idx", 0).coerceIn(0, personas.lastIndex))
         }
+        val voiceLabel = TextView(this).apply {
+            text = "โทนเสียง AI ธรรมชาติ (Gemini TTS)"
+            setPadding(0, 20, 0, 6)
+        }
+        val voiceSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(
+                this@MainActivity,
+                android.R.layout.simple_spinner_dropdown_item,
+                geminiVoices
+            )
+            val savedVoice = prefs.getString("gemini_voice", "Aoede")
+            setSelection(geminiVoices.indexOf(savedVoice).coerceAtLeast(0))
+        }
+        val cloudTtsCheck = CheckBox(this).apply {
+            text = "ใช้เสียง AI ธรรมชาติออนไลน์ (แทนเสียงมือถือ)"
+            isChecked = prefs.getBoolean("use_cloud_tts", true)
+        }
+        val handsFreeCheck = CheckBox(this).apply {
+            text = "ตอบแชทไร้ปุ่ม (อ่านเสร็จเปิดไมค์ฟังทันที)"
+            isChecked = prefs.getBoolean("hands_free_reply", true)
+        }
+        val clearMemBtn = Button(this).apply {
+            text = "ล้างประวัติแชทที่จำไว้"
+            setOnClickListener {
+                chatHistory.clear()
+                prefs.edit().remove("chat_history_json").apply()
+                chatLog.text = "Umi AI: ล้างความจำแชทเรียบร้อยแล้วค่ะ เริ่มคุยใหม่ได้เลยนะคะ"
+                Toast.makeText(this@MainActivity, "ล้างความจำแชทแล้วค่ะ", Toast.LENGTH_SHORT).show()
+            }
+        }
+
         layout.addView(keyLabel)
         layout.addView(input)
         layout.addView(personaLabel)
-        layout.addView(spinner)
+        layout.addView(personaSpinner)
+        layout.addView(voiceLabel)
+        layout.addView(voiceSpinner)
+        layout.addView(cloudTtsCheck)
+        layout.addView(handsFreeCheck)
+        layout.addView(clearMemBtn)
 
         AlertDialog.Builder(this)
-            .setTitle("ตั้งค่า Umi AI")
+            .setTitle("ตั้งค่า Umi AI v3.0")
             .setView(layout)
             .setPositiveButton("บันทึก") { _, _ ->
                 prefs.edit()
                     .putString("gemini_api_key", input.text.toString().trim())
-                    .putInt("persona_idx", spinner.selectedItemPosition)
+                    .putInt("persona_idx", personaSpinner.selectedItemPosition)
+                    .putString("gemini_voice", geminiVoices[voiceSpinner.selectedItemPosition])
+                    .putBoolean("use_cloud_tts", cloudTtsCheck.isChecked)
+                    .putBoolean("hands_free_reply", handsFreeCheck.isChecked)
                     .apply()
+                updateModelBadge()
                 Toast.makeText(this, "บันทึกการตั้งค่าแล้วค่ะ", Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("ยกเลิก", null)
@@ -541,14 +921,19 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private fun appendLog(line: String) {
         val prev = chatLog.text.toString()
         chatLog.text = if (prev.isEmpty()) line else "$prev\n\n$line"
-
-
+        chatScroll.post { chatScroll.fullScroll(ScrollView.FOCUS_DOWN) }
     }
 
     private fun requestRuntimePermissionsIfNeeded() {
         val perms = mutableListOf<String>()
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             perms.add(Manifest.permission.RECORD_AUDIO)
+        }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            perms.add(Manifest.permission.CAMERA)
+        }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            perms.add(Manifest.permission.ACCESS_COARSE_LOCATION)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_IMAGES) != PackageManager.PERMISSION_GRANTED) {
@@ -562,9 +947,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 perms.add(Manifest.permission.READ_EXTERNAL_STORAGE)
             }
         }
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-            perms.add(Manifest.permission.ACCESS_COARSE_LOCATION)
-        }
         if (perms.isNotEmpty()) {
             ActivityCompat.requestPermissions(this, perms.toTypedArray(), 100)
         }
@@ -572,9 +954,14 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     override fun onDestroy() {
         super.onDestroy()
-        weatherHandler.removeCallbacks(weatherRunnable)
+        mainHandler.removeCallbacks(weatherRunnable)
+        mainHandler.removeCallbacks(blinkRunnable)
+        mainHandler.removeCallbacks(mouthRunnable)
+        breathAnimY?.cancel()
+        breathAnimScale?.cancel()
         try { unregisterReceiver(chatReceiver) } catch (_: Exception) {}
-        tts?.stop()
+        try { speechRecognizer?.destroy() } catch (_: Exception) {}
+        stopSpeaking()
         tts?.shutdown()
     }
 }
