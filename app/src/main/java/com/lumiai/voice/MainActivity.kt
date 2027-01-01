@@ -498,9 +498,16 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun getCurrentPersonaPrompt(): String {
-        val idx = prefs.getInt("persona_idx", 0).coerceIn(0, personas.lastIndex)
-        return personas[idx].second
-    }
+    val idx = prefs.getInt("persona_idx", 0).coerceIn(0, personas.lastIndex)
+    val thLocale = Locale("th", "TH")
+    val nowText = java.text.SimpleDateFormat("EEEEที่ d MMMM yyyy เวลา HH:mm น.", thLocale)
+        .format(Calendar.getInstance().time)
+    return "${personas[idx].second} (ข้อมูลเวลาปัจจุบันจากเครื่องผู้ใช้: $nowText ให้ตอบวัน/วันที่/เวลาตามข้อมูลนี้เสมอ)"
+}
+
+        
+        
+    
 
     private fun handleChatVoiceReply(spoken: String) {
         val last = LineNotificationListener.lastEvent
