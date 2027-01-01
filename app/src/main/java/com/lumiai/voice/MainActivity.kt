@@ -249,8 +249,14 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             registerReceiver(chatReceiver, filter)
         }
 
+        if (prefs.getBoolean("bg_listen_mode", true) &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        ) {
+            UmiForegroundService.start(this)
+        }
+
         if (chatHistory.isEmpty()) {
-            appendLog("Umi AI v3.0: สวัสดีค่ะ เปิดโหมดตอบแชทไร้ปุ่ม, เสียง AI ธรรมชาติ, กล้องช่วยแปล และจำเรื่องที่คุยให้ครบแล้วนะคะ ✨")
+            appendLog("Umi AI v3.1: สวัสดีค่ะ อัปเกรดตอบวันที่ตรงเครื่อง, แก้ตอบกลับ LINE, โหมดพับจอ Z Flip 6 และสั่งเสียงเปิดแอป (Facebook/YouTube/TikTok/ปฏิทิน/เครื่องคิดเลข/นาฬิกาปลุก/กล้องวงจรปิด) พร้อมแล้วนะคะ ✨")
         }
         mainHandler.postDelayed(weatherRunnable, 15_000L)
     }
@@ -260,7 +266,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         val cloudVoice = prefs.getBoolean("use_cloud_tts", true)
         val modeTag = if (handsFree) "ไร้ปุ่ม" else "กดปุ่ม"
         val voiceTag = if (cloudVoice) "เสียง AI" else "เสียงเครื่อง"
-        modelBadge.text = "v3.0 • ${GeminiClient.DEFAULT_MODEL} • $modeTag • $voiceTag"
+        val bgTag = if (prefs.getBoolean("bg_listen_mode", true)) " • พับจอ" else ""
+        modelBadge.text = "v3.1 • ${GeminiClient.DEFAULT_MODEL} • $modeTag • $voiceTag$bgTag"
     }
 
     private fun setupInAppSpeechRecognizer() {
@@ -498,16 +505,12 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun getCurrentPersonaPrompt(): String {
-    val idx = prefs.getInt("persona_idx", 0).coerceIn(0, personas.lastIndex)
-    val thLocale = Locale("th", "TH")
-    val nowText = java.text.SimpleDateFormat("EEEEที่ d MMMM yyyy เวลา HH:mm น.", thLocale)
-        .format(Calendar.getInstance().time)
-    return "${personas[idx].second} (ข้อมูลเวลาปัจจุบันจากเครื่องผู้ใช้: $nowText ให้ตอบวัน/วันที่/เวลาตามข้อมูลนี้เสมอ)"
-}
-
-        
-        
-    
+        val idx = prefs.getInt("persona_idx", 0).coerceIn(0, personas.lastIndex)
+        val thLocale = Locale("th", "TH")
+        val nowText = java.text.SimpleDateFormat("EEEEที่ d MMMM yyyy เวลา HH:mm น.", thLocale)
+            .format(Calendar.getInstance().time)
+        return "${personas[idx].second} (ข้อมูลเวลาปัจจุบันจากเครื่องผู้ใช้: $nowText ให้ตอบวัน/วันที่/เวลาตามข้อมูลนี้เสมอ)"
+    }
 
     private fun handleChatVoiceReply(spoken: String) {
         val last = LineNotificationListener.lastEvent
@@ -571,6 +574,12 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         if (alarmResult != null) {
             appendLog("Umi AI: $alarmResult")
             speak(alarmResult)
+            return
+        }
+        val appLaunchResult = tryHandleAppLaunchCommand(spoken)
+        if (appLaunchResult != null) {
+            appendLog("Umi AI: $appLaunchResult")
+            speak(appLaunchResult)
             return
         }
 
@@ -844,6 +853,213 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
     }
 
+    private fun launchByPackages(packages: List<String>, appLabel: String): String? {
+        for (pkg in packages) {
+            val intent = packageManager.getLaunchIntentForPackage(pkg)
+            if (intent != null) {
+                return try {
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    startActivity(intent)
+                    "เปิด $appLabel ให้แล้วค่ะ"
+                } catch (_: Exception) {
+                    null
+                }
+            }
+        }
+        return null
+    }
+
+    private fun launchByCategory(category: String, appLabel: String): String? {
+        return try {
+            val intent = Intent(Intent.ACTION_MAIN).apply {
+                addCategory(category)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+            "เปิด $appLabel ให้แล้วค่ะ"
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun launchByLabelKeywords(keywords: List<String>, fallbackLabel: String? = null): String? {
+        return try {
+            val launcherIntent = Intent(Intent.ACTION_MAIN, null).apply {
+                addCategory(Intent.CATEGORY_LAUNCHER)
+            }
+            val apps = packageManager.queryIntentActivities(launcherIntent, 0)
+            for (kw in keywords) {
+                val cleanKw = kw.trim().lowercase(Locale.ROOT)
+                if (cleanKw.isEmpty()) continue
+                val matched = apps.firstOrNull { ri ->
+                    val label = ri.loadLabel(packageManager).toString().lowercase(Locale.ROOT)
+                    val pkg = ri.activityInfo.packageName.lowercase(Locale.ROOT)
+                    label.contains(cleanKw) || pkg.contains(cleanKw)
+                }
+                if (matched != null) {
+                    val launchIntent = packageManager.getLaunchIntentForPackage(matched.activityInfo.packageName)
+                        ?: continue
+                    launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    startActivity(launchIntent)
+                    val display = fallbackLabel ?: matched.loadLabel(packageManager).toString()
+                    return "เปิด $display ให้แล้วค่ะ"
+                }
+            }
+            null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun tryHandleAppLaunchCommand(raw: String): String? {
+        val t = raw.trim().lowercase(Locale.ROOT)
+        val hasOpenWord = t.startsWith("เปิด") || t.contains("เปิดแอป") || t.contains("เปิดแอพ") ||
+            t.startsWith("เข้า") || t.startsWith("open ") || t.contains("ดูกล้องวงจรปิด")
+        if (!hasOpenWord) return null
+
+        // ข้ามคำสั่งตั้งปลุกหรือถ่ายรูปแปลภาษา
+        if (t.contains("ปลุกให้") || t.contains("ตั้งปลุก") || t.contains("ตั้งนาฬิกาปลุก")) return null
+        if (t.contains("แปล") && t.contains("กล้อง")) return null
+
+        // 1) กล้องวงจรปิด (เช็กชื่อที่ผู้ใช้ตั้งเองก่อน → แพ็กเกจยอดนิยม → ค้นหาจากชื่อแอป)
+        if (t.contains("กล้องวงจรปิด") || t.contains("cctv") || t.contains("กล้องบ้าน") || t.contains("กล้องหน้าบ้าน") || t.contains("ดูกล้อง")) {
+            val customName = prefs.getString("cctv_app_name", "").orEmpty().trim()
+            if (customName.isNotEmpty()) {
+                launchByLabelKeywords(listOf(customName), "กล้องวงจรปิด ($customName)")?.let { return it }
+            }
+            val cctvPkgs = listOf(
+                "com.macrovideo.v380pro",
+                "com.macrovideo.v380",
+                "com.ezviz",
+                "com.tplink.iot",
+                "com.xiaomi.smarthome",
+                "com.mm.android.DMSS",
+                "com.connect.enduser",
+                "com.xm.csee",
+                "com.mm.android.lc",
+                "com.tuya.smartlife",
+                "com.tuya.smart",
+                "com.yoosee",
+                "com.reo.link"
+            )
+            launchByPackages(cctvPkgs, "กล้องวงจรปิด")?.let { return it }
+            val cctvKeywords = listOf(
+                "v380", "ezviz", "tapo", "cctv", "imou", "dmss", "hik",
+                "icsee", "yoosee", "tuya", "smart life", "smartlife", "reolink", "mi home", "กล้อง"
+            )
+            launchByLabelKeywords(cctvKeywords, "กล้องวงจรปิด")?.let { return it }
+            return "ยังหาแอปกล้องวงจรปิดไม่เจอค่ะ ลองเข้าไปที่ปุ่มตั้งค่าแล้วพิมพ์ชื่อแอปกล้องวงจรปิดไว้ เช่น V380 หรือ Tapo นะคะ"
+        }
+
+        // 2) แอปโซเชียล / แชท
+        if (t.contains("เฟสบุ๊ค") || t.contains("เฟสบุค") || t.contains("เฟซบุ๊ก") || t.contains("facebook") || Regex("เปิด\\s*เฟส").containsMatchIn(t)) {
+            return launchByPackages(listOf("com.facebook.katana"), "Facebook")
+                ?: launchByLabelKeywords(listOf("facebook", "เฟซบุ๊ก"), "Facebook")
+                ?: "ยังหาแอป Facebook ในเครื่องไม่เจอค่ะ"
+        }
+        if (t.contains("ยูทูบ") || t.contains("ยูทูป") || t.contains("youtube")) {
+            return launchByPackages(listOf("com.google.android.youtube"), "YouTube")
+                ?: launchByLabelKeywords(listOf("youtube"), "YouTube")
+                ?: "ยังหาแอป YouTube ในเครื่องไม่เจอค่ะ"
+        }
+        if (t.contains("ติ๊กต๊อก") || t.contains("ติ๊กตอก") || t.contains("tiktok")) {
+            return launchByPackages(listOf("com.zhiliaoapp.musically", "com.ss.android.ugc.trill"), "TikTok")
+                ?: launchByLabelKeywords(listOf("tiktok"), "TikTok")
+                ?: "ยังหาแอป TikTok ในเครื่องไม่เจอค่ะ"
+        }
+        if (t.contains("ไลน์") || t.contains("line")) {
+            return launchByPackages(listOf("jp.naver.line.android"), "LINE")
+                ?: "ยังหาแอป LINE ในเครื่องไม่เจอค่ะ"
+        }
+        if (t.contains("แมสเซนเจอร์") || t.contains("เมสเซนเจอร์") || t.contains("messenger")) {
+            return launchByPackages(listOf("com.facebook.orca"), "Messenger")
+                ?: "ยังหาแอป Messenger ในเครื่องไม่เจอค่ะ"
+        }
+        if (t.contains("กาเกา") || t.contains("คาเคา") || t.contains("kakaotalk") || t.contains("kakao")) {
+            return launchByPackages(listOf("com.kakao.talk"), "KakaoTalk")
+                ?: "ยังหาแอป KakaoTalk ในเครื่องไม่เจอค่ะ"
+        }
+
+        // 3) แอปสำคัญประจำเครื่อง
+        if (t.contains("ปฏิทิน") || t.contains("ปฎิทิน") || t.contains("calendar")) {
+            return launchByPackages(
+                listOf("com.samsung.android.calendar", "com.google.android.calendar", "com.android.calendar"),
+                "ปฏิทิน"
+            ) ?: launchByCategory(Intent.CATEGORY_APP_CALENDAR, "ปฏิทิน")
+                ?: launchByLabelKeywords(listOf("calendar", "ปฏิทิน"), "ปฏิทิน")
+                ?: "ยังหาแอปปฏิทินไม่เจอค่ะ"
+        }
+        if (t.contains("เครื่องคิดเลข") || t.contains("คิดเลข") || t.contains("calculator")) {
+            return launchByPackages(
+                listOf("com.sec.android.app.popupcalculator", "com.google.android.calculator", "com.android.calculator2"),
+                "เครื่องคิดเลข"
+            ) ?: launchByCategory(Intent.CATEGORY_APP_CALCULATOR, "เครื่องคิดเลข")
+                ?: launchByLabelKeywords(listOf("calculator", "เครื่องคิดเลข"), "เครื่องคิดเลข")
+                ?: "ยังหาแอปเครื่องคิดเลขไม่เจอค่ะ"
+        }
+        if (t.contains("นาฬิกาปลุก") || t.contains("นาฬิกา") || t.contains("clock") || t.contains("alarm")) {
+            val shownAlarm = try {
+                startActivity(Intent(AlarmClock.ACTION_SHOW_ALARMS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                "เปิดนาฬิกาปลุกให้แล้วค่ะ"
+            } catch (_: Exception) { null }
+            return shownAlarm
+                ?: launchByPackages(
+                    listOf("com.sec.android.app.clockpackage", "com.google.android.deskclock", "com.android.deskclock"),
+                    "นาฬิกาปลุก"
+                )
+                ?: launchByLabelKeywords(listOf("clock", "นาฬิกา"), "นาฬิกาปลุก")
+                ?: "ยังหาแอปนาฬิกาปลุกไม่เจอค่ะ"
+        }
+        if (t.contains("แผนที่") || t.contains("แมพ") || t.contains("maps")) {
+            return launchByPackages(listOf("com.google.android.apps.maps"), "แผนที่")
+                ?: "ยังหาแอป Google Maps ไม่เจอค่ะ"
+        }
+        if (t.contains("โครม") || t.contains("chrome") || t.contains("เบราว์เซอร์") || t.contains("เว็บ")) {
+            return launchByPackages(listOf("com.android.chrome"), "Chrome")
+                ?: launchByCategory(Intent.CATEGORY_APP_BROWSER, "เว็บเบราว์เซอร์")
+                ?: "ยังหาเว็บเบราว์เซอร์ไม่เจอค่ะ"
+        }
+        if (t.contains("คลังภาพ") || t.contains("แกลเลอรี") || t.contains("แกลเลอรี่") || t.contains("รูปภาพ") || t.contains("gallery") || t.contains("photos")) {
+            return launchByPackages(listOf("com.sec.android.gallery3d", "com.google.android.apps.photos"), "คลังภาพ")
+                ?: launchByCategory(Intent.CATEGORY_APP_GALLERY, "คลังภาพ")
+                ?: "ยังหาแอปคลังภาพไม่เจอค่ะ"
+        }
+        if (t.contains("กล้อง") || t.contains("camera")) {
+            return try {
+                startActivity(Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                "เปิดกล้องให้แล้วค่ะ"
+            } catch (_: Exception) {
+                launchByLabelKeywords(listOf("camera", "กล้อง"), "กล้อง")
+                    ?: "เปิดกล้องไม่สำเร็จค่ะ"
+            }
+        }
+        if (t.contains("การตั้งค่า") || t.contains("ตั้งค่าเครื่อง") || t.contains("settings")) {
+            return try {
+                startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                "เปิดการตั้งค่าเครื่องให้แล้วค่ะ"
+            } catch (_: Exception) { null }
+        }
+        if (t.contains("โทรศัพท์") || t.contains("dialer")) {
+            return try {
+                startActivity(Intent(Intent.ACTION_DIAL).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                "เปิดแอปโทรศัพท์ให้แล้วค่ะ"
+            } catch (_: Exception) { null }
+        }
+
+        // 4) คำสั่งทั่วไป: "เปิด <ชื่อแอป>" ค้นหาจากแอปทั้งหมดที่ติดตั้งไว้ในเครื่อง
+        val genericName = t
+            .removePrefix("เปิดแอป")
+            .removePrefix("เปิดแอพ")
+            .removePrefix("เปิด")
+            .removePrefix("เข้า")
+            .removePrefix("open")
+            .trim()
+        if (genericName.length >= 2) {
+            return launchByLabelKeywords(listOf(genericName))
+        }
+        return null
+    }
+
     private fun showSettingsDialog() {
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -887,6 +1103,18 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             text = "ตอบแชทไร้ปุ่ม (อ่านเสร็จเปิดไมค์ฟังทันที)"
             isChecked = prefs.getBoolean("hands_free_reply", true)
         }
+        val bgListenCheck = CheckBox(this).apply {
+            text = "โหมดพับจอ/ย่อแอป (Z Flip 6 Foreground Service)"
+            isChecked = prefs.getBoolean("bg_listen_mode", true)
+        }
+        val cctvLabel = TextView(this).apply {
+            text = "ชื่อแอปกล้องวงจรปิด (ใส่ถ้าสั่งเปิดแล้วไม่เจอ)"
+            setPadding(0, 16, 0, 4)
+        }
+        val cctvInput = EditText(this).apply {
+            hint = "เช่น V380, Tapo, EZVIZ, Mi Home"
+            setText(prefs.getString("cctv_app_name", ""))
+        }
         val clearMemBtn = Button(this).apply {
             text = "ล้างประวัติแชทที่จำไว้"
             setOnClickListener {
@@ -905,11 +1133,16 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         layout.addView(voiceSpinner)
         layout.addView(cloudTtsCheck)
         layout.addView(handsFreeCheck)
+        layout.addView(bgListenCheck)
+        layout.addView(cctvLabel)
+        layout.addView(cctvInput)
         layout.addView(clearMemBtn)
 
+        val scrollWrapper = ScrollView(this).apply { addView(layout) }
+
         AlertDialog.Builder(this)
-            .setTitle("ตั้งค่า Umi AI v3.0")
-            .setView(layout)
+            .setTitle("ตั้งค่า Umi AI v3.1")
+            .setView(scrollWrapper)
             .setPositiveButton("บันทึก") { _, _ ->
                 prefs.edit()
                     .putString("gemini_api_key", input.text.toString().trim())
@@ -917,7 +1150,16 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     .putString("gemini_voice", geminiVoices[voiceSpinner.selectedItemPosition])
                     .putBoolean("use_cloud_tts", cloudTtsCheck.isChecked)
                     .putBoolean("hands_free_reply", handsFreeCheck.isChecked)
+                    .putBoolean("bg_listen_mode", bgListenCheck.isChecked)
+                    .putString("cctv_app_name", cctvInput.text.toString().trim())
                     .apply()
+                if (bgListenCheck.isChecked &&
+                    ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                ) {
+                    UmiForegroundService.start(this)
+                } else {
+                    UmiForegroundService.stop(this)
+                }
                 updateModelBadge()
                 Toast.makeText(this, "บันทึกการตั้งค่าแล้วค่ะ", Toast.LENGTH_SHORT).show()
             }
@@ -956,6 +1198,20 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
         if (perms.isNotEmpty()) {
             ActivityCompat.requestPermissions(this, perms.toTypedArray(), 100)
+        }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 100 &&
+            prefs.getBoolean("bg_listen_mode", true) &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        ) {
+            UmiForegroundService.start(this)
         }
     }
 
