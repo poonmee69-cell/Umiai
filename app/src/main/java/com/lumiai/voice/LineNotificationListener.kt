@@ -45,12 +45,25 @@ class LineNotificationListener : NotificationListenerService() {
                     bundle.putCharSequence(ri.resultKey, replyText)
                 }
                 RemoteInput.addResultsToIntent(remoteInputs, intent, bundle)
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                    RemoteInput.setResultsSource(intent, RemoteInput.SOURCE_FREE_FORM_INPUT)
+                }
                 action.actionIntent.send(context, 0, intent)
                 true
             } catch (e: PendingIntent.CanceledException) {
                 false
             } catch (e: Exception) {
                 false
+            }
+        }
+
+        private fun findReplyAction(notification: Notification): Notification.Action? {
+            notification.actions?.firstOrNull { !it.remoteInputs.isNullOrEmpty() }?.let { return it }
+            return try {
+                Notification.WearableExtender(notification).actions
+                    .firstOrNull { !it.remoteInputs.isNullOrEmpty() }
+            } catch (_: Exception) {
+                null
             }
         }
     }
@@ -67,10 +80,11 @@ class LineNotificationListener : NotificationListenerService() {
         // ข้ามแจ้งเตือนระบบที่ไม่ใช่ข้อความจริง
         if (sender.isEmpty() || text.isEmpty() || text == "กำลังเชื่อมต่อ...") return
 
-        // ค้นหาปุ่ม Reply (RemoteInput) จากการแจ้งเตือนของแอปแชท
-        val replyAction = sbn.notification.actions?.firstOrNull { action ->
-            action.remoteInputs != null && action.remoteInputs.isNotEmpty()
-        }
+        // ค้นหาปุ่ม Reply ทั้งแบบปกติและแบบ WearableExtender และไม่เขียนทับด้วยค่า null
+        val foundAction = findReplyAction(sbn.notification)
+        val prev = lastEvent
+        val replyAction = foundAction
+            ?: if (prev != null && prev.packageName == sbn.packageName && prev.sender == sender) prev.replyAction else null
 
         lastEvent = ChatMessageEvent(appName, sbn.packageName, sender, text, replyAction)
 
@@ -84,3 +98,97 @@ class LineNotificationListener : NotificationListenerService() {
         sendBroadcast(broadcast)
     }
 }
+
+
+
+
+
+
+
+
+
+
+
+    
+    
+    
+    
+    
+
+
+
+
+    
+        
+        
+            
+            
+        
+
+        
+        
+        
+        
+
+
+
+        
+
+        
+            
+            
+            
+            
+
+            
+                
+                
+            
+                    
+                
+                
+                
+                
+            
+            
+            
+                
+            
+        
+    
+
+    
+       
+        
+
+    
+
+        
+        
+        
+
+
+
+        
+
+
+
+        
+
+        
+        
+            
+        
+
+        
+
+        
+        
+          
+            
+       
+   
+        
+  
+    
+
