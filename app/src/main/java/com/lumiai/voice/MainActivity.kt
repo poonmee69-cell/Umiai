@@ -397,23 +397,49 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             tts?.setPitch(1.12f)
             tts?.setSpeechRate(1.02f)
             tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(utteranceId: String?) {}
-                override fun onDone(utteranceId: String?) {
+                                override fun onDone(utteranceId: String?) {
                     mainHandler.post {
                         stopMouthAnimation()
+                        isSpeakingNow = false
                         statusText.text = "พร้อมคุยและรอแชทไร้ปุ่มแล้วค่ะ"
                         val cb = afterSpeakAction
                         afterSpeakAction = null
-                        cb?.invoke()
+                        if (cb != null) {
+                            cb.invoke()
+                        } else if (prefs.getBoolean("wake_word_enabled", false)) {
+                            mainHandler.postDelayed(wakeRestartRunnable, 900L)
+                        }
                     }
                 }
                 @Deprecated("Deprecated in Java")
                 override fun onError(utteranceId: String?) {
                     mainHandler.post {
                         stopMouthAnimation()
+                        isSpeakingNow = false
                         statusText.text = "พร้อมคุยและรอแชทไร้ปุ่มแล้วค่ะ"
                         afterSpeakAction = null
+                        if (prefs.getBoolean("wake_word_enabled", false)) {
+                            mainHandler.postDelayed(wakeRestartRunnable, 900L)
+                        }
                     }
+                }
+
+                
+                    
+                        
+                        
+                        
+                        
+                        
+                    
+                
+                
+                
+                    
+                        
+                        
+                        
+                    
                 }
             })
         }
