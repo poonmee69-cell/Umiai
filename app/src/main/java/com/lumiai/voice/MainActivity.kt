@@ -1039,7 +1039,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
 
         // ค้นหารูปภาพในเน็ต (แสดงเป็นหน้าต่างป๊อปอัปในแอป Umi AI เลย)
-        val imgRegex = Regex("^(?:ค้นหารูปภาพ|ค้นหารูป|หารูปภาพ|หารูป|ขอดูรูป|อยากดูรูป|เปิดรูป)\\s*(.+)")
+        val imgRegex = Regex("(?:ค้นหารูปภาพ|ค้นหารูป|หารูปภาพ|หารูป|ขอดูรูป|อยากดูรูป|เปิดรูป|ดูรูป|ขอรูป|โชว์รูป|หาภาพ)\\s*(.+)")
+
         val imgMatch = imgRegex.find(t)
         if (imgMatch != null) {
             val query = imgMatch.groupValues[1]
