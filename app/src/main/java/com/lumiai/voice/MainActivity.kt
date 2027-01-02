@@ -81,6 +81,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private lateinit var imgTalk: ImageView
     private lateinit var weatherBackdrop: WeatherBackdropView
     private var cachedKrwToThb: Double = 0.025
+    private var lastSearchUrl: String? = null
+    private var lastSearchQuery: String? = null
+    private var activeImageDialog: AlertDialog? = null
     private var isAnimatingTalk = false
     private var breathAnimY: ObjectAnimator? = null
     private var breathAnimScale: ObjectAnimator? = null
@@ -365,7 +368,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         val voiceTag = if (cloudVoice) "เสียง AI" else "เสียงเครื่อง"
         val bgTag = if (prefs.getBoolean("bg_listen_mode", true)) " • พับจอ" else ""
         val wakeTag = if (prefs.getBoolean("wake_word_enabled", false)) " • เรียกชื่อ" else ""
-        modelBadge.text = "v5.0 • 3D • $modeTag • $voiceTag$bgTag$wakeTag"
+        modelBadge.text = "v5.2 • 3D • $modeTag • $voiceTag$bgTag$wakeTag"
     }
 
     private fun setupInAppSpeechRecognizer() {
@@ -716,6 +719,12 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             speak(snoozeResult)
             return
         }
+        val searchResult = tryHandleWebOrImageSearch(spoken)
+        if (searchResult != null) {
+            appendLog("Umi AI: $searchResult")
+            speak(searchResult)
+            return
+        }
         val financeResult = tryHandleFinanceCommand(spoken)
         if (financeResult != null) {
             appendLog("Umi AI: $financeResult")
@@ -966,6 +975,105 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         } else {
             "ขอโทษค่ะ ตั้งเวลาเลื่อนปลุกไม่สำเร็จค่ะ"
         }
+    }
+
+    private fun showImageSearchPopup(query: String, url: String) {
+        try { activeImageDialog?.dismiss() } catch (_: Exception) {}
+        val webView = android.webkit.WebView(this).apply {
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.loadWithOverviewMode = true
+            settings.useWideViewPort = true
+            webViewClient = android.webkit.WebViewClient()
+            loadUrl(url)
+        }
+        val dm = resources.displayMetrics
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(
+                webView,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    (dm.heightPixels * 0.56f).toInt()
+                )
+            )
+        }
+        activeImageDialog = AlertDialog.Builder(this)
+            .setTitle("🖼️ $query")
+            .setView(container)
+            .setPositiveButton("🌐 เปิดในเบราว์เซอร์") { _, _ ->
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                } catch (_: Exception) {
+                    Toast.makeText(this, "เปิดเบราว์เซอร์ไม่สำเร็จค่ะ", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("✕ ปิด", null)
+            .setOnDismissListener {
+                try { webView.destroy() } catch (_: Exception) {}
+                activeImageDialog = null
+            }
+            .show()
+    }
+
+    private fun tryHandleWebOrImageSearch(raw: String): String? {
+        val t = raw.trim()
+        val lower = t.lowercase(Locale.ROOT)
+
+        // สั่งเปิดเบราว์เซอร์สำหรับรูป/หน้าที่เพิ่งค้นหาล่าสุด (เพื่อซูมหรือเซฟรูป)
+        if (lower.contains("เปิดเบราว์เซอร์") || lower.contains("เปิดในเบราว์เซอร์") ||
+            lower.contains("เปิดแอปเบราว์เซอร์") || lower.contains("เปิด google image") ||
+            lower.contains("เปิดกูเกิลอิมเมจ") || lower.contains("เซฟรูปนี้") || lower.contains("บันทึกรูปนี้")
+        ) {
+            val url = lastSearchUrl
+            if (!url.isNullOrEmpty()) {
+                try { activeImageDialog?.dismiss() } catch (_: Exception) {}
+                return try {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    "เปิดหน้า ${lastSearchQuery ?: "ค้นหารูป"} ในเบราว์เซอร์ให้แล้วค่ะ กดค้างที่รูปเพื่อบันทึกได้เลยนะคะ"
+                } catch (_: Exception) {
+                    "เปิดเบราว์เซอร์ไม่สำเร็จค่ะ"
+                }
+            }
+            return "ยังไม่มีรูปที่ค้นหาล่าสุดค่ะ ลองพูดว่า 'หารูป...' ก่อนนะคะ"
+        }
+
+        // ค้นหารูปภาพในเน็ต (แสดงเป็นหน้าต่างป๊อปอัปในแอป Umi AI เลย)
+        val imgRegex = Regex("^(?:ค้นหารูปภาพ|ค้นหารูป|หารูปภาพ|หารูป|ขอดูรูป|อยากดูรูป|เปิดรูป)\\s*(.+)")
+        val imgMatch = imgRegex.find(t)
+        if (imgMatch != null) {
+            val query = imgMatch.groupValues[1]
+                .replace(Regex("(?:ในเน็ต|ในกูเกิล|ใน google|ให้หน่อย|หน่อย|ค่ะ|ครับ)$", RegexOption.IGNORE_CASE), "")
+                .trim()
+            if (query.isNotEmpty()) {
+                val url = "https://www.google.com/search?tbm=isch&q=" + Uri.encode(query)
+                lastSearchUrl = url
+                lastSearchQuery = query
+                mainHandler.post { showImageSearchPopup(query, url) }
+                return "แสดงรูป $query ให้แล้วค่ะ ถ้าอยากเซฟกด 'เปิดในเบราว์เซอร์' หรือพูดว่า 'เปิดเบราว์เซอร์' ได้เลยนะคะ"
+            }
+        }
+
+        // ค้นหาข้อมูลทั่วไปในเน็ต (Google Search)
+        val webRegex = Regex("^(?:ค้นหาข้อมูล|ค้นหาในเน็ต|ค้นหา|เสิร์ชหา|เสิร์ช)\\s*(.+)")
+        val webMatch = webRegex.find(t)
+        if (webMatch != null) {
+            val query = webMatch.groupValues[1]
+                .replace(Regex("(?:ในเน็ต|ในกูเกิล|ใน google|ให้หน่อย|หน่อย|ค่ะ|ครับ)$", RegexOption.IGNORE_CASE), "")
+                .trim()
+            if (query.isNotEmpty()) {
+                val url = "https://www.google.com/search?q=" + Uri.encode(query)
+                lastSearchUrl = url
+                lastSearchQuery = query
+                return try {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    "กำลังค้นหา $query ในกูเกิลให้แล้วค่ะ"
+                } catch (_: Exception) {
+                    "เปิดหน้าค้นหาไม่สำเร็จค่ะ"
+                }
+            }
+        }
+        return null
     }
 
     private fun tryHandleFinanceCommand(raw: String): String? {
@@ -1821,7 +1929,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         val scrollWrapper = ScrollView(this).apply { addView(layout) }
 
         AlertDialog.Builder(this)
-            .setTitle("ตั้งค่า Umi AI v5.0")
+            .setTitle("ตั้งค่า Umi AI v5.2")
             .setView(scrollWrapper)
             .setPositiveButton("บันทึก") { _, _ ->
                 prefs.edit()
