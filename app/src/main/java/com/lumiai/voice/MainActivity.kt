@@ -346,7 +346,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     if (lower.contains("ยูมิ") || lower.contains("umi")) {
                         val stripped = spoken
                             .replace(Regex("(?i)(ยูมิ|umi)"), "")
-                            .trim(' ', ',', '.', 'ค่ะ', 'ครับ', 'คะ')
+                            .trim(' ', ',', '.')
+.removeSuffix("ค่ะ").removeSuffix("ครับ").removeSuffix("คะ").trim()
+
                         if (stripped.isEmpty()) {
                             speak("ว่าไงคะ") {
                                 startVoiceInput("พูดคำสั่งได้เลยค่ะ...")
