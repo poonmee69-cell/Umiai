@@ -79,6 +79,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private lateinit var imgIdle: ImageView
     private lateinit var imgBlink: ImageView
     private lateinit var imgTalk: ImageView
+    private lateinit var weatherBackdrop: WeatherBackdropView
+    private var cachedKrwToThb: Double = 0.025
     private var isAnimatingTalk = false
     private var breathAnimY: ObjectAnimator? = null
     private var breathAnimScale: ObjectAnimator? = null
@@ -225,7 +227,10 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         imgIdle = findViewById(R.id.imgIdle)
         imgBlink = findViewById(R.id.imgBlink)
         imgTalk = findViewById(R.id.imgTalk)
+        weatherBackdrop = findViewById(R.id.weatherBackdrop)
+        applyBackdropMode()
         applySelectedOutfit()
+        refreshKrwToThbRate()
         startLivingAnimations()
 
         updateModelBadge()
@@ -302,6 +307,45 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         "ชุดฮูดดี้สบาย ๆ (ขาว-ฟ้า)"
     )
 
+    private val backdropModes = listOf(
+        "auto" to "อัตโนมัติตามเวลา/อากาศจริง",
+        "morning" to "เช้าแดดอ่อน (แสงทอง)",
+        "noon" to "เที่ยงแดดแรง (ฟ้าสดใส)",
+        "night" to "กลางคืนดาวระยิบ",
+        "rain" to "สายฝนตก",
+        "snow" to "หิมะโปรย",
+        "off" to "ปิดเอฟเฟกต์"
+    )
+
+    private fun applyBackdropMode() {
+        val mode = prefs.getString("backdrop_mode", "auto") ?: "auto"
+        weatherBackdrop.setBackdropMode(mode)
+    }
+
+    private fun refreshKrwToThbRate() {
+        scope.launch(Dispatchers.IO) {
+            try {
+                val client = okhttp3.OkHttpClient()
+                val req = okhttp3.Request.Builder()
+                    .url("https://api.frankfurter.app/latest?from=KRW&to=THB")
+                    .build()
+                client.newCall(req).execute().use { res ->
+                    if (res.isSuccessful) {
+                        val json = JSONObject(res.body?.string().orEmpty())
+                        val rate = json.optJSONObject("rates")?.optDouble("THB", 0.0) ?: 0.0
+                        if (rate > 0.001) {
+                            cachedKrwToThb = rate
+                            prefs.edit().putString("krw_thb_rate", rate.toString()).apply()
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                val saved = prefs.getString("krw_thb_rate", null)?.toDoubleOrNull()
+                if (saved != null && saved > 0.001) cachedKrwToThb = saved
+            }
+        }
+    }
+
     private fun applySelectedOutfit() {
         val idx = prefs.getInt("outfit_idx", 0).coerceIn(0, outfitNames.lastIndex)
         val (idleRes, blinkRes, talkRes) = when (idx) {
@@ -321,7 +365,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         val voiceTag = if (cloudVoice) "เสียง AI" else "เสียงเครื่อง"
         val bgTag = if (prefs.getBoolean("bg_listen_mode", true)) " • พับจอ" else ""
         val wakeTag = if (prefs.getBoolean("wake_word_enabled", false)) " • เรียกชื่อ" else ""
-        modelBadge.text = "v4.5 • 3D • $modeTag • $voiceTag$bgTag$wakeTag"
+        modelBadge.text = "v5.0 • 3D • $modeTag • $voiceTag$bgTag$wakeTag"
     }
 
     private fun setupInAppSpeechRecognizer() {
@@ -672,6 +716,18 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             speak(snoozeResult)
             return
         }
+        val financeResult = tryHandleFinanceCommand(spoken)
+        if (financeResult != null) {
+            appendLog("Umi AI: $financeResult")
+            speak(financeResult)
+            return
+        }
+        val reminderResult = tryHandleReminderCommand(spoken)
+        if (reminderResult != null) {
+            appendLog("Umi AI: $reminderResult")
+            speak(reminderResult)
+            return
+        }
         val alarmResult = tryHandleAlarmCommand(spoken)
         if (alarmResult != null) {
             appendLog("Umi AI: $alarmResult")
@@ -765,6 +821,16 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         scope.launch {
             val res = WeatherHelper.fetchCurrentWeather(loc.latitude, loc.longitude)
             res.onSuccess { report ->
+                weatherBackdrop.setLiveWeather(report.isRaining, report.isSnowing)
+                if (prefs.getBoolean("auto_outfit_enabled", false)) {
+                    val autoIdx = when {
+                        report.temperatureC < 10.0 -> 1 // ชุดหน้าหนาวเกาหลี
+                        report.temperatureC <= 22.0 -> 2 // ชุดฮูดดี้สบาย ๆ
+                        else -> 0 // ชุดเกราะ 3D ไซไฟ
+                    }
+                    prefs.edit().putInt("outfit_idx", autoIdx).apply()
+                    applySelectedOutfit()
+                }
                 if (!announceOnlyIfRainOrSnow) {
                     appendLog("🌦️ ${report.spokenMessage}")
                     speak(report.spokenMessage)
@@ -900,6 +966,102 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         } else {
             "ขอโทษค่ะ ตั้งเวลาเลื่อนปลุกไม่สำเร็จค่ะ"
         }
+    }
+
+    private fun tryHandleFinanceCommand(raw: String): String? {
+        val t = raw.trim().replace(",", "")
+        if (t.contains("ล้างรายจ่าย") || t.contains("ลบรายจ่ายทั้งหมด")) {
+            prefs.edit().remove("expenses_json").apply()
+            return "ล้างรายการรายจ่ายทั้งหมดให้แล้วค่ะ"
+        }
+
+        if (t.contains("ใช้ไปเท่าไหร่") || t.contains("สรุปรายจ่าย") || t.contains("ยอดรายจ่าย")) {
+            val arr = try { JSONArray(prefs.getString("expenses_json", "[]") ?: "[]") } catch (_: Exception) { JSONArray() }
+            if (arr.length() == 0) return "ยังไม่มีรายการรายจ่ายที่จดไว้ค่ะ ลองพูดว่า 'จดไว้ว่าซื้อข้าว 12000 วอน' นะคะ"
+            val curMonth = java.text.SimpleDateFormat("yyyy-MM", Locale.US).format(Calendar.getInstance().time)
+            var totalKrw = 0.0
+            var count = 0
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                if (obj.optString("month") == curMonth) {
+                    totalKrw += obj.optDouble("krw", 0.0)
+                    count++
+                }
+            }
+            val totalThb = totalKrw * cachedKrwToThb
+            return "เดือนนี้จดไว้ $count รายการ รวมเป็นเงิน ${String.format("%,.0f", totalKrw)} วอน คิดเป็นเงินไทยประมาณ ${String.format("%,.0f", totalThb)} บาทค่ะ"
+        }
+
+        if (t.contains("จดไว้ว่า") || t.contains("จดรายจ่าย") || t.contains("บันทึกค่า")) {
+            val m = Regex("(\\d+(?:\\.\\d+)?)\\s*(?:วอน|krw|บาท|won)?", RegexOption.IGNORE_CASE).find(t)
+            if (m != null) {
+                val amount = m.groupValues[1].toDoubleOrNull() ?: return null
+                val isThb = t.contains("บาท") && !t.contains("วอน")
+                val krwAmount = if (isThb) amount / cachedKrwToThb else amount
+                val thbAmount = krwAmount * cachedKrwToThb
+                val curMonth = java.text.SimpleDateFormat("yyyy-MM", Locale.US).format(Calendar.getInstance().time)
+                val arr = try { JSONArray(prefs.getString("expenses_json", "[]") ?: "[]") } catch (_: Exception) { JSONArray() }
+                arr.put(
+                    JSONObject()
+                        .put("note", raw.trim())
+                        .put("krw", krwAmount)
+                        .put("month", curMonth)
+                        .put("ts", System.currentTimeMillis())
+                )
+                prefs.edit().putString("expenses_json", arr.toString()).apply()
+                return "จดให้แล้วค่ะ ${String.format("%,.0f", krwAmount)} วอน (ประมาณ ${String.format("%,.0f", thbAmount)} บาท)"
+            }
+        }
+
+        val fxMatch = Regex("(\\d+(?:\\.\\d+)?)\\s*(?:วอน|krw|won)\\s*(?:เป็น)?กี่บาท", RegexOption.IGNORE_CASE).find(t)
+        if (fxMatch != null) {
+            val krw = fxMatch.groupValues[1].toDoubleOrNull() ?: return null
+            val thb = krw * cachedKrwToThb
+            return "${String.format("%,.0f", krw)} วอน เท่ากับประมาณ ${String.format("%,.0f", thb)} บาทค่ะ"
+        }
+        return null
+    }
+
+    private fun tryHandleReminderCommand(raw: String): String? {
+        val norm = normalizeThaiNumbers(raw.trim())
+        if (!norm.contains("เตือน")) return null
+
+        val cal = Calendar.getInstance()
+        val noteMatch = Regex("ว่า\\s*(.+)").find(norm)
+        val note = noteMatch?.groupValues?.get(1)?.trim().orEmpty().ifEmpty { "ถึงเวลาที่คุณตั้งเตือนไว้แล้วค่ะ" }
+
+        val relMin = Regex("อีก\\s*(\\d+)\\s*นาที").find(norm)
+        val relHour = Regex("อีก\\s*(\\d+)\\s*(?:ชั่วโมง|ชม\\.)").find(norm)
+        if (relMin != null || relHour != null) {
+            val addMin = relMin?.groupValues?.get(1)?.toIntOrNull() ?: 0
+            val addHour = relHour?.groupValues?.get(1)?.toIntOrNull() ?: 0
+            if (addMin > 0 || addHour > 0) {
+                cal.add(Calendar.MINUTE, addMin + addHour * 60)
+                val ok = UmiAlarmReceiver.scheduleAlarm(this, cal.timeInMillis, "เตือนความจำ: $note")
+                val timeStr = java.text.SimpleDateFormat("HH:mm น.", Locale("th", "TH")).format(cal.time)
+                return if (ok) "ตั้งเตือน '$note' เวลา $timeStr ให้แล้วค่ะ" else "ตั้งเตือนไม่สำเร็จค่ะ"
+            }
+        }
+
+        val timeMatch = Regex("(\\d{1,2})[:.](\\d{2})").find(norm)
+            ?: Regex("(\\d{1,2})\\s*(?:โมง|นาฬิกา)").find(norm)
+        if (timeMatch != null) {
+            val hour = timeMatch.groupValues[1].toIntOrNull() ?: return null
+            val min = if (timeMatch.groupValues.size > 2) timeMatch.groupValues[2].toIntOrNull() ?: 0 else 0
+            if (hour in 0..23 && min in 0..59) {
+                if (norm.contains("พรุ่งนี้")) cal.add(Calendar.DAY_OF_YEAR, 1)
+                cal.set(Calendar.HOUR_OF_DAY, hour)
+                cal.set(Calendar.MINUTE, min)
+                cal.set(Calendar.SECOND, 0)
+                if (cal.timeInMillis <= System.currentTimeMillis()) {
+                    cal.add(Calendar.DAY_OF_YEAR, 1)
+                }
+                val ok = UmiAlarmReceiver.scheduleAlarm(this, cal.timeInMillis, "เตือนความจำ: $note")
+                val timeStr = java.text.SimpleDateFormat("HH:mm น.", Locale("th", "TH")).format(cal.time)
+                return if (ok) "ตั้งเตือน '$note' เวลา $timeStr ให้แล้วค่ะ" else "ตั้งเตือนไม่สำเร็จค่ะ"
+            }
+        }
+        return null
     }
 
     private fun tryHandleAlarmCommand(raw: String): String? {
@@ -1262,8 +1424,28 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     2 -> "com.kakao.talk" to "KakaoTalk"
                     else -> null to "แอปแชท"
                 }
-                pendingTextShareTarget = target
-                startVoiceInput("พูดข้อความที่จะส่งเข้า ${target.second}...")
+                val quickChoices = arrayOf(
+                    "🎤 พูดข้อความเอง",
+                    "ถึงบ้านแล้วนะ",
+                    "กำลังเดินทางครับ",
+                    "กินข้าวหรือยัง",
+                    "ขอโทรกลับทีหลังนะครับ",
+                    "โอเคครับ รับทราบ"
+                )
+                AlertDialog.Builder(this)
+                    .setTitle("เลือกข้อความส่งเข้า ${target.second}")
+                    .setItems(quickChoices) { _, qIdx ->
+                        if (qIdx == 0) {
+                            pendingTextShareTarget = target
+                            startVoiceInput("พูดข้อความที่จะส่งเข้า ${target.second}...")
+                        } else {
+                            val reply = openTextShareTo(target.first, target.second, quickChoices[qIdx])
+                            appendLog("Umi AI: $reply")
+                            speak(reply)
+                        }
+                    }
+                    .setNegativeButton("ยกเลิก", null)
+                    .show()
             }
             .setNegativeButton("ยกเลิก", null)
             .show()
@@ -1537,6 +1719,23 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             )
             setSelection(prefs.getInt("outfit_idx", 0).coerceIn(0, outfitNames.lastIndex))
         }
+        val autoOutfitCheck = CheckBox(this).apply {
+            text = "เปลี่ยนชุดอัตโนมัติตามอุณหภูมิอากาศจริง"
+            isChecked = prefs.getBoolean("auto_outfit_enabled", false)
+        }
+        val backdropLabel = TextView(this).apply {
+            text = "บรรยากาศพื้นหลัง (เวลา/อากาศ)"
+            setPadding(0, 16, 0, 6)
+        }
+        val backdropSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(
+                this@MainActivity,
+                android.R.layout.simple_spinner_dropdown_item,
+                backdropModes.map { it.second }
+            )
+            val savedMode = prefs.getString("backdrop_mode", "auto") ?: "auto"
+            setSelection(backdropModes.indexOfFirst { it.first == savedMode }.coerceAtLeast(0))
+        }
         val voiceLabel = TextView(this).apply {
             text = "โทนเสียง AI ธรรมชาติ (Gemini TTS)"
             setPadding(0, 20, 0, 6)
@@ -1605,6 +1804,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         layout.addView(personaSpinner)
         layout.addView(outfitLabel)
         layout.addView(outfitSpinner)
+        layout.addView(autoOutfitCheck)
+        layout.addView(backdropLabel)
+        layout.addView(backdropSpinner)
         layout.addView(voiceLabel)
         layout.addView(voiceSpinner)
         layout.addView(cloudTtsCheck)
@@ -1619,13 +1821,15 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         val scrollWrapper = ScrollView(this).apply { addView(layout) }
 
         AlertDialog.Builder(this)
-            .setTitle("ตั้งค่า Umi AI v4.5")
+            .setTitle("ตั้งค่า Umi AI v5.0")
             .setView(scrollWrapper)
             .setPositiveButton("บันทึก") { _, _ ->
                 prefs.edit()
                     .putString("gemini_api_key", input.text.toString().trim())
                     .putInt("persona_idx", personaSpinner.selectedItemPosition)
                     .putInt("outfit_idx", outfitSpinner.selectedItemPosition)
+                    .putBoolean("auto_outfit_enabled", autoOutfitCheck.isChecked)
+                    .putString("backdrop_mode", backdropModes[backdropSpinner.selectedItemPosition].first)
                     .putString("gemini_voice", geminiVoices[voiceSpinner.selectedItemPosition])
                     .putBoolean("use_cloud_tts", cloudTtsCheck.isChecked)
                     .putBoolean("hands_free_reply", handsFreeCheck.isChecked)
@@ -1645,6 +1849,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 } else {
                     mainHandler.removeCallbacks(wakeRestartRunnable)
                 }
+                applyBackdropMode()
                 applySelectedOutfit()
                 updateModelBadge()
                 Toast.makeText(this, "บันทึกการตั้งค่าแล้วค่ะ", Toast.LENGTH_SHORT).show()
