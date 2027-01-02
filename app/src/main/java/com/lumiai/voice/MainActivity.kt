@@ -347,8 +347,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                         val stripped = spoken
                             .replace(Regex("(?i)(ยูมิ|umi)"), "")
                             .trim(' ', ',', '.')
-.removeSuffix("ค่ะ").removeSuffix("ครับ").removeSuffix("คะ").trim()
-
+                            .removeSuffix("ค่ะ").removeSuffix("ครับ").removeSuffix("คะ").trim()
                         if (stripped.isEmpty()) {
                             speak("ว่าไงคะ") {
                                 startVoiceInput("พูดคำสั่งได้เลยค่ะ...")
@@ -397,7 +396,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             tts?.setPitch(1.12f)
             tts?.setSpeechRate(1.02f)
             tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                                override fun onDone(utteranceId: String?) {
+                override fun onStart(utteranceId: String?) {}
+                override fun onDone(utteranceId: String?) {
                     mainHandler.post {
                         stopMouthAnimation()
                         isSpeakingNow = false
@@ -422,24 +422,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                             mainHandler.postDelayed(wakeRestartRunnable, 900L)
                         }
                     }
-                }
-
-                
-                    
-                        
-                        
-                        
-                        
-                        
-                    
-                
-                
-                
-                    
-                        
-                        
-                        
-                    
                 }
             })
         }
