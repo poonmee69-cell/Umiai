@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Umi AI</string>
+    <string name="accessibility_service_desc">ช่วยให้ Umi AI เลื่อนหน้าจอขึ้นลง กดเปิดวิดีโอ ย้อนกลับ ปิดแอป และช่วยส่งข้อความใน LINE / Messenger / KakaoTalk ตามคำสั่งเสียงของคุณ</string>
+</resources>

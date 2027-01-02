@@ -61,8 +61,17 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private lateinit var replyChatBtn: Button
     private lateinit var visionBtn: Button
     private lateinit var sharePhotoBtn: Button
+    private lateinit var bossTranslateBtn: Button
     private lateinit var weatherBtn: Button
     private lateinit var permissionBtn: Button
+    private var isListeningForWakeCommand = false
+    private var isSpeakingNow = false
+    private var pendingBossMode: String? = null // "ko_to_th" or "th_to_ko"
+    private val wakeRestartRunnable = Runnable {
+        if (prefs.getBoolean("wake_word_enabled", false) && !isSpeakingNow && !isListeningForChatReply && pendingBossMode == null) {
+            startWakeWordListen()
+        }
+    }
     private lateinit var settingsBtn: Button
     private lateinit var avatarRig: FrameLayout
     private lateinit var imgIdle: ImageView
@@ -156,6 +165,12 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     ?.trim()
                     .orEmpty()
                 if (spoken.isNotEmpty()) {
+                    val bossMode = pendingBossMode
+                    if (bossMode != null) {
+                        pendingBossMode = null
+                        handleBossTranslation(spoken, bossMode)
+                        return@registerForActivityResult
+                    }
                     if (isListeningForChatReply) {
                         isListeningForChatReply = false
                         handleChatVoiceReply(spoken)
@@ -191,6 +206,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         replyChatBtn = findViewById(R.id.replyLineBtn)
         visionBtn = findViewById(R.id.visionBtn)
         sharePhotoBtn = findViewById(R.id.sharePhotoBtn)
+        bossTranslateBtn = findViewById(R.id.bossTranslateBtn)
         weatherBtn = findViewById(R.id.weatherBtn)
         permissionBtn = findViewById(R.id.permissionBtn)
         settingsBtn = findViewById(R.id.settingsBtn)
@@ -229,6 +245,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
 
         sharePhotoBtn.setOnClickListener { showPhotoSharePicker() }
+        bossTranslateBtn.setOnClickListener { showBossTranslatorDialog() }
         weatherBtn.setOnClickListener { checkWeather(announceOnlyIfRainOrSnow = false) }
 
         permissionBtn.setOnClickListener {
@@ -256,7 +273,12 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
 
         if (chatHistory.isEmpty()) {
-            appendLog("Umi AI v3.1: สวัสดีค่ะ อัปเกรดตอบวันที่ตรงเครื่อง, แก้ตอบกลับ LINE, โหมดพับจอ Z Flip 6 และสั่งเสียงเปิดแอป (Facebook/YouTube/TikTok/ปฏิทิน/เครื่องคิดเลข/นาฬิกาปลุก/กล้องวงจรปิด) พร้อมแล้วนะคะ ✨")
+            appendLog("Umi AI v4.0: สวัสดีค่ะ อัปเกรดโฉม 3D CGI ใหม่, ล่ามแปลเกาหลี⇄ไทยคุยบอส, เรียกชื่อ 'ยูมิ' ไร้ปุ่ม และคุม YouTube/TikTok/Facebook (เลื่อนจอ/กดดู/เพิ่มลดเสียง/หยุดเล่น) พร้อมแล้วนะคะ ✨")
+        }
+        if (prefs.getBoolean("wake_word_enabled", false) &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        ) {
+            mainHandler.postDelayed(wakeRestartRunnable, 2000L)
         }
         mainHandler.postDelayed(weatherRunnable, 15_000L)
     }
@@ -267,7 +289,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         val modeTag = if (handsFree) "ไร้ปุ่ม" else "กดปุ่ม"
         val voiceTag = if (cloudVoice) "เสียง AI" else "เสียงเครื่อง"
         val bgTag = if (prefs.getBoolean("bg_listen_mode", true)) " • พับจอ" else ""
-        modelBadge.text = "v3.1 • ${GeminiClient.DEFAULT_MODEL} • $modeTag • $voiceTag$bgTag"
+        val wakeTag = if (prefs.getBoolean("wake_word_enabled", false)) " • เรียกชื่อ" else ""
+        modelBadge.text = "v4.0 • 3D • $modeTag • $voiceTag$bgTag$wakeTag"
     }
 
     private fun setupInAppSpeechRecognizer() {
@@ -284,11 +307,19 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     statusText.text = "กำลังประมวลผลคำพูด..."
                 }
                 override fun onError(error: Int) {
+                    val wasChat = isListeningForChatReply
                     isListeningForChatReply = false
+                    isListeningForWakeCommand = false
                     statusText.text = "พร้อมคุยและรอแชทไร้ปุ่มแล้วค่ะ"
+                    if (!wasChat && prefs.getBoolean("wake_word_enabled", false) && !isSpeakingNow && pendingBossMode == null) {
+                        mainHandler.removeCallbacks(wakeRestartRunnable)
+                        mainHandler.postDelayed(wakeRestartRunnable, 1200L)
+                    }
                 }
                 override fun onResults(results: Bundle?) {
+                    val wasChat = isListeningForChatReply
                     isListeningForChatReply = false
+                    isListeningForWakeCommand = false
                     val spoken = results
                         ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         ?.firstOrNull()
@@ -296,13 +327,35 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                         .orEmpty()
                     if (spoken.isEmpty()) {
                         statusText.text = "พร้อมคุยและรอแชทไร้ปุ่มแล้วค่ะ"
+                        if (!wasChat && prefs.getBoolean("wake_word_enabled", false)) {
+                            mainHandler.postDelayed(wakeRestartRunnable, 900L)
+                        }
                         return
                     }
-                    if (spoken.contains("ยกเลิก") || spoken.contains("ไม่ต้องตอบ") || spoken == "ข้าม") {
-                        appendLog("Umi AI: ยกเลิกการตอบแชทค่ะ")
-                        speak("รับทราบค่ะ ยกเลิกการตอบแชทแล้วนะคะ")
-                    } else {
-                        handleChatVoiceReply(spoken)
+                    if (wasChat) {
+                        if (spoken.contains("ยกเลิก") || spoken.contains("ไม่ต้องตอบ") || spoken == "ข้าม") {
+                            appendLog("Umi AI: ยกเลิกการตอบแชทค่ะ")
+                            speak("รับทราบค่ะ ยกเลิกการตอบแชทแล้วนะคะ")
+                        } else {
+                            handleChatVoiceReply(spoken)
+                        }
+                        return
+                    }
+                    // Wake word mode: จับคำว่า "ยูมิ" / "umi"
+                    val lower = spoken.lowercase(Locale.ROOT)
+                    if (lower.contains("ยูมิ") || lower.contains("umi")) {
+                        val stripped = spoken
+                            .replace(Regex("(?i)(ยูมิ|umi)"), "")
+                            .trim(' ', ',', '.', 'ค่ะ', 'ครับ', 'คะ')
+                        if (stripped.isEmpty()) {
+                            speak("ว่าไงคะ") {
+                                startVoiceInput("พูดคำสั่งได้เลยค่ะ...")
+                            }
+                        } else {
+                            handleVoiceChat(stripped)
+                        }
+                    } else if (prefs.getBoolean("wake_word_enabled", false)) {
+                        mainHandler.postDelayed(wakeRestartRunnable, 900L)
                     }
                 }
                 override fun onPartialResults(partialResults: Bundle?) {}
@@ -402,10 +455,13 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         mediaPlayer = null
         tts?.stop()
         stopMouthAnimation()
+        isSpeakingNow = false
     }
 
     private fun speak(text: String, onComplete: (() -> Unit)? = null) {
         stopSpeaking()
+        isSpeakingNow = true
+        mainHandler.removeCallbacks(wakeRestartRunnable)
         afterSpeakAction = onComplete
         statusText.text = "กำลังพูด..."
         startMouthAnimation()
@@ -425,10 +481,15 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                                 it.release()
                                 if (mediaPlayer === it) mediaPlayer = null
                                 stopMouthAnimation()
+                                isSpeakingNow = false
                                 statusText.text = "พร้อมคุยและรอแชทไร้ปุ่มแล้วค่ะ"
                                 val cb = afterSpeakAction
                                 afterSpeakAction = null
-                                cb?.invoke()
+                                if (cb != null) {
+                                    cb.invoke()
+                                } else if (prefs.getBoolean("wake_word_enabled", false)) {
+                                    mainHandler.postDelayed(wakeRestartRunnable, 900L)
+                                }
                             }
                             setOnErrorListener { player, _, _ ->
                                 player.release()
@@ -574,6 +635,22 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         if (alarmResult != null) {
             appendLog("Umi AI: $alarmResult")
             speak(alarmResult)
+            return
+        }
+        if (spoken.contains("แปลเกาหลี") || spoken.contains("แปลให้บอส") || spoken.contains("แปลคุยบอส")) {
+            showBossTranslatorDialog()
+            return
+        }
+        val controlResult = tryHandleControlCommand(spoken)
+        if (controlResult != null) {
+            appendLog("Umi AI: $controlResult")
+            speak(controlResult)
+            return
+        }
+        val friendResult = tryHandleSendFriendMessage(spoken)
+        if (friendResult != null) {
+            appendLog("Umi AI: $friendResult")
+            speak(friendResult)
             return
         }
         val appLaunchResult = tryHandleAppLaunchCommand(spoken)
@@ -911,6 +988,250 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
     }
 
+    private fun startWakeWordListen() {
+        mainHandler.post {
+            if (isListeningForChatReply || isSpeakingNow || pendingBossMode != null) return@post
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return@post
+            if (speechRecognizer == null) setupInAppSpeechRecognizer()
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "th-TH")
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+            }
+            try {
+                isListeningForWakeCommand = true
+                statusText.text = "👂 รอเรียกชื่อ 'ยูมิ'..."
+                speechRecognizer?.cancel()
+                speechRecognizer?.startListening(intent)
+            } catch (_: Exception) {
+                isListeningForWakeCommand = false
+            }
+        }
+    }
+
+    private fun startVoiceInputWithLang(prompt: String, langTag: String) {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, langTag)
+            putExtra(RecognizerIntent.EXTRA_PROMPT, prompt)
+        }
+        try {
+            speechLauncher.launch(intent)
+        } catch (_: Exception) {
+            pendingBossMode = null
+            Toast.makeText(this, "เครื่องนี้ไม่รองรับการรับเสียงภาษานี้ค่ะ", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun showBossTranslatorDialog() {
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 28, 48, 20)
+        }
+        val info = TextView(this).apply {
+            text = "กดเลือกทิศทางการแปลเพื่อคุยกับเจ้านายเกาหลีได้เลยค่ะ"
+            setPadding(0, 0, 0, 20)
+        }
+        val koToThBtn = Button(this).apply {
+            text = "🇰🇷 ฟังเจ้านาย (เกาหลี → พูดไทย)"
+            setOnClickListener {
+                pendingBossMode = "ko_to_th"
+                startVoiceInputWithLang("ให้เจ้านายพูดภาษาเกาหลีได้เลย...", "ko-KR")
+            }
+        }
+        val thToKoBtn = Button(this).apply {
+            text = "🇹🇭 พูดกับเจ้านาย (ไทย → เกาหลีสุภาพ)"
+            setOnClickListener {
+                pendingBossMode = "th_to_ko"
+                startVoiceInputWithLang("พูดภาษาไทยที่อยากบอกเจ้านาย...", "th-TH")
+            }
+        }
+        layout.addView(info)
+        layout.addView(koToThBtn)
+        layout.addView(thToKoBtn)
+
+        AlertDialog.Builder(this)
+            .setTitle("🇰🇷⇄🇹🇭 ล่ามแปลคุยบอส")
+            .setView(layout)
+            .setNegativeButton("ปิด", null)
+            .show()
+    }
+
+    private fun handleBossTranslation(spoken: String, mode: String) {
+        val apiKey = prefs.getString("gemini_api_key", "").orEmpty().trim()
+        if (apiKey.isEmpty()) {
+            speak("กรุณาใส่ Gemini API Key ในปุ่มตั้งค่าก่อนใช้โหมดแปลภาษานะคะ")
+            return
+        }
+        if (mode == "ko_to_th") {
+            appendLog("🇰🇷 เจ้านาย: $spoken")
+            statusText.text = "กำลังแปลเป็นภาษาไทย..."
+            scope.launch {
+                val prompt = "แปลประโยคภาษาเกาหลีนี้เป็นภาษาไทยที่เข้าใจง่ายและเป็นธรรมชาติ ตอบเฉพาะคำแปลภาษาไทยเท่านั้น ไม่ต้องอธิบายเพิ่ม: $spoken"
+                val res = GeminiClient.askGemini(apiKey, prompt, "คุณคือล่ามเกาหลี-ไทยมืออาชีพ", emptyList())
+                val thText = res.getOrElse { "แปลไม่สำเร็จค่ะ (${it.message})" }
+                appendLog("🇹🇭 แปลไทย: $thText")
+                speak(thText)
+            }
+        } else {
+            appendLog("🇹🇭 คุณ: $spoken")
+            statusText.text = "กำลังแปลเป็นภาษาเกาหลีสุภาพ..."
+            scope.launch {
+                val prompt = "แปลประโยคภาษาไทยนี้เป็นภาษาเกาหลีแบบสุภาพสำหรับพูดกับเจ้านาย (존댓말) ตอบเฉพาะประโยคเกาหลีเท่านั้น ไม่ต้องอธิบายเพิ่ม: $spoken"
+                val res = GeminiClient.askGemini(apiKey, prompt, "คุณคือล่ามไทย-เกาหลีมืออาชีพ ใช้ภาษาเกาหลีสุภาพเท่านั้น", emptyList())
+                val koText = res.getOrElse { "번역하지 못했습니다." }
+                appendLog("🇰🇷 พูดกับบอส: $koText")
+                speakKorean(koText)
+            }
+        }
+    }
+
+    private fun speakKorean(text: String) {
+        stopSpeaking()
+        isSpeakingNow = true
+        statusText.text = "🇰🇷 กำลังพูดภาษาเกาหลี..."
+        startMouthAnimation()
+        val useCloud = prefs.getBoolean("use_cloud_tts", true)
+        val apiKey = prefs.getString("gemini_api_key", "").orEmpty().trim()
+        val voiceName = prefs.getString("gemini_voice", "Aoede") ?: "Aoede"
+        if (useCloud && apiKey.isNotEmpty()) {
+            scope.launch {
+                val res = GeminiClient.synthesizeSpeechWav(this@MainActivity, apiKey, text, voiceName)
+                res.onSuccess { wavFile ->
+                    try {
+                        val mp = MediaPlayer().apply {
+                            setDataSource(wavFile.absolutePath)
+                            setOnCompletionListener {
+                                it.release()
+                                if (mediaPlayer === it) mediaPlayer = null
+                                stopMouthAnimation()
+                                isSpeakingNow = false
+                                statusText.text = "พร้อมคุยและรอแชทไร้ปุ่มแล้วค่ะ"
+                            }
+                            setOnErrorListener { player, _, _ ->
+                                player.release()
+                                if (mediaPlayer === player) mediaPlayer = null
+                                speakKoreanLocalTts(text)
+                                true
+                            }
+                            prepare()
+                            start()
+                        }
+                        mediaPlayer = mp
+                    } catch (_: Exception) {
+                        speakKoreanLocalTts(text)
+                    }
+                }.onFailure {
+                    speakKoreanLocalTts(text)
+                }
+            }
+        } else {
+            speakKoreanLocalTts(text)
+        }
+    }
+
+    private fun speakKoreanLocalTts(text: String) {
+        val prevLang = tts?.language
+        tts?.language = Locale.KOREAN
+        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "umi_ko_${System.currentTimeMillis()}")
+        mainHandler.postDelayed({
+            if (prevLang != null) tts?.language = prevLang
+        }, 4500L)
+    }
+
+    private fun tryHandleControlCommand(raw: String): String? {
+        val t = raw.trim().lowercase(Locale.ROOT)
+        val audio = getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+
+        // เพิ่ม/ลด/ปิดเสียง (ทำงานได้ทันที ไม่ต้องเปิด Accessibility)
+        if (t.contains("เพิ่มเสียง") || t.contains("เร่งเสียง") || t.contains("ดังขึ้น")) {
+            audio.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.ADJUST_RAISE, android.media.AudioManager.FLAG_SHOW_UI)
+            audio.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.ADJUST_RAISE, android.media.AudioManager.FLAG_SHOW_UI)
+            return "เพิ่มเสียงให้แล้วค่ะ"
+        }
+        if (t.contains("ลดเสียง") || t.contains("เบาเสียง") || t.contains("เบาลง")) {
+            audio.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.ADJUST_LOWER, android.media.AudioManager.FLAG_SHOW_UI)
+            audio.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.ADJUST_LOWER, android.media.AudioManager.FLAG_SHOW_UI)
+            return "ลดเสียงให้แล้วค่ะ"
+        }
+        if (t.contains("ปิดเสียง")) {
+            audio.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.ADJUST_MUTE, android.media.AudioManager.FLAG_SHOW_UI)
+            return "ปิดเสียงให้แล้วค่ะ"
+        }
+        if (t.contains("เปิดเสียง")) {
+            audio.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.ADJUST_UNMUTE, android.media.AudioManager.FLAG_SHOW_UI)
+            return "เปิดเสียงให้แล้วค่ะ"
+        }
+
+        // หยุดเล่น / เล่นต่อ (YouTube / TikTok / Facebook Video)
+        if (t.contains("หยุดเล่น") || t.contains("หยุดวิดีโอ") || t.contains("หยุดคลิป") || t.contains("เล่นต่อ") || t.contains("พักวิดีโอ") || t.contains("พอส")) {
+            return try {
+                val down = android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+                val up = android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+                audio.dispatchMediaKeyEvent(down)
+                audio.dispatchMediaKeyEvent(up)
+                if (t.contains("เล่นต่อ")) "เล่นต่อให้แล้วค่ะ" else "หยุดเล่นให้แล้วค่ะ"
+            } catch (_: Exception) {
+                "สั่งควบคุมการเล่นไม่สำเร็จค่ะ"
+            }
+        }
+
+        // คำสั่งควบคุมหน้าจอผ่าน UmiAccessibilityService
+        val needsA11y = t.contains("เลื่อนลง") || t.contains("เลื่อนขึ้น") || t.contains("คลิปต่อไป") ||
+            t.contains("ดูอันต่อไป") || t.contains("เปิดดูเรื่องนี้") || t.contains("เข้าดู") ||
+            t.contains("ดูอันนี้") || t.contains("กดดู") || t.contains("ย้อนกลับ") ||
+            t.contains("กลับออก") || t.contains("กดกลับ") || t.contains("ปิดเฟส") ||
+            t.contains("ปิดยูทูบ") || t.contains("ปิดติ๊กต๊อก") || t.contains("ปิดแอป") ||
+            t.contains("ปิดแอพ") || t.contains("กลับหน้าหลัก")
+
+        if (!needsA11y) return null
+        if (!UmiAccessibilityService.isEnabled()) {
+            return "ยังไม่ได้เปิดสิทธิ์ควบคุมหน้าจอค่ะ เข้าปุ่มตั้งค่าแล้วกด 'เปิดสิทธิ์ควบคุมหน้าจอ' ให้ Umi AI Controller นะคะ"
+        }
+
+        return when {
+            t.contains("เลื่อนลง") || t.contains("คลิปต่อไป") || t.contains("ดูอันต่อไป") -> {
+                if (UmiAccessibilityService.scrollDown()) "เลื่อนลงให้แล้วค่ะ" else "เลื่อนหน้าจอไม่สำเร็จค่ะ"
+            }
+            t.contains("เลื่อนขึ้น") -> {
+                if (UmiAccessibilityService.scrollUp()) "เลื่อนขึ้นให้แล้วค่ะ" else "เลื่อนหน้าจอไม่สำเร็จค่ะ"
+            }
+            t.contains("เปิดดูเรื่องนี้") || t.contains("เข้าดู") || t.contains("ดูอันนี้") || t.contains("กดดู") -> {
+                if (UmiAccessibilityService.tapCenter()) "กดเปิดดูให้แล้วค่ะ" else "กดเปิดดูไม่สำเร็จค่ะ"
+            }
+            t.contains("ย้อนกลับ") || t.contains("กลับออก") || t.contains("กดกลับ") -> {
+                if (UmiAccessibilityService.goBack()) "ย้อนกลับให้แล้วค่ะ" else "ย้อนกลับไม่สำเร็จค่ะ"
+            }
+            else -> {
+                if (UmiAccessibilityService.goHome()) "ปิดหน้าจอแอปให้แล้วค่ะ" else "กลับหน้าหลักไม่สำเร็จค่ะ"
+            }
+        }
+    }
+
+    private fun tryHandleSendFriendMessage(raw: String): String? {
+        val m = Regex("(?:ส่งข้อความหา|ทัก)\\s*(.+?)\\s*ว่า\\s*(.+)").find(raw.trim()) ?: return null
+        val friendName = m.groupValues[1].trim()
+        val msg = m.groupValues[2].trim()
+        if (friendName.isEmpty() || msg.isEmpty()) return null
+        if (!UmiAccessibilityService.isEnabled()) {
+            return "ยังไม่ได้เปิดสิทธิ์ควบคุมหน้าจอค่ะ เข้าปุ่มตั้งค่าแล้วเปิด Umi AI Controller เพื่อกดชื่อเพื่อนและส่งข้อความนะคะ"
+        }
+        val clicked = UmiAccessibilityService.tapByText(friendName)
+        return if (clicked) {
+            mainHandler.postDelayed({
+                UmiAccessibilityService.typeAndSendMessage(msg)
+            }, 650L)
+            "กำลังเปิดแชท $friendName และส่งข้อความว่า $msg ค่ะ"
+        } else {
+            // ถ้าอยู่ในห้องแชทเพื่อนอยู่แล้ว ลองพิมพ์ส่งตรงเลย
+            if (UmiAccessibilityService.typeAndSendMessage(msg)) {
+                "ส่งข้อความว่า $msg ให้แล้วค่ะ"
+            } else {
+                "ยังไม่เห็นชื่อ $friendName บนหน้าจอค่ะ ลองเปิดหน้าแชท LINE / Messenger / KakaoTalk ให้เห็นชื่อเพื่อนก่อนนะคะ"
+            }
+        }
+    }
+
     private fun tryHandleAppLaunchCommand(raw: String): String? {
         val t = raw.trim().lowercase(Locale.ROOT)
         val hasOpenWord = t.startsWith("เปิด") || t.contains("เปิดแอป") || t.contains("เปิดแอพ") ||
@@ -1107,6 +1428,25 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             text = "โหมดพับจอ/ย่อแอป (Z Flip 6 Foreground Service)"
             isChecked = prefs.getBoolean("bg_listen_mode", true)
         }
+        val wakeWordCheck = CheckBox(this).apply {
+            text = "เรียกชื่อ 'ยูมิ' ไร้ปุ่ม (ฟังเสียงต่อเนื่อง)"
+            isChecked = prefs.getBoolean("wake_word_enabled", false)
+        }
+        val a11yBtn = Button(this).apply {
+            text = if (UmiAccessibilityService.isEnabled()) {
+                "✅ สิทธิ์ควบคุมหน้าจอ (เปิดอยู่)"
+            } else {
+                "เปิดสิทธิ์ควบคุมหน้าจอ (Accessibility)"
+            }
+            setOnClickListener {
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                Toast.makeText(
+                    this@MainActivity,
+                    "เลือก 'Umi AI Controller' แล้วกดเปิดใช้งานได้เลยค่ะ",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
         val cctvLabel = TextView(this).apply {
             text = "ชื่อแอปกล้องวงจรปิด (ใส่ถ้าสั่งเปิดแล้วไม่เจอ)"
             setPadding(0, 16, 0, 4)
@@ -1134,6 +1474,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         layout.addView(cloudTtsCheck)
         layout.addView(handsFreeCheck)
         layout.addView(bgListenCheck)
+        layout.addView(wakeWordCheck)
+        layout.addView(a11yBtn)
         layout.addView(cctvLabel)
         layout.addView(cctvInput)
         layout.addView(clearMemBtn)
@@ -1141,7 +1483,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         val scrollWrapper = ScrollView(this).apply { addView(layout) }
 
         AlertDialog.Builder(this)
-            .setTitle("ตั้งค่า Umi AI v3.1")
+            .setTitle("ตั้งค่า Umi AI v4.0")
             .setView(scrollWrapper)
             .setPositiveButton("บันทึก") { _, _ ->
                 prefs.edit()
@@ -1151,6 +1493,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     .putBoolean("use_cloud_tts", cloudTtsCheck.isChecked)
                     .putBoolean("hands_free_reply", handsFreeCheck.isChecked)
                     .putBoolean("bg_listen_mode", bgListenCheck.isChecked)
+                    .putBoolean("wake_word_enabled", wakeWordCheck.isChecked)
                     .putString("cctv_app_name", cctvInput.text.toString().trim())
                     .apply()
                 if (bgListenCheck.isChecked &&
@@ -1159,6 +1502,11 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     UmiForegroundService.start(this)
                 } else {
                     UmiForegroundService.stop(this)
+                }
+                if (wakeWordCheck.isChecked) {
+                    mainHandler.postDelayed(wakeRestartRunnable, 800L)
+                } else {
+                    mainHandler.removeCallbacks(wakeRestartRunnable)
                 }
                 updateModelBadge()
                 Toast.makeText(this, "บันทึกการตั้งค่าแล้วค่ะ", Toast.LENGTH_SHORT).show()
@@ -1218,6 +1566,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     override fun onDestroy() {
         super.onDestroy()
         mainHandler.removeCallbacks(weatherRunnable)
+        mainHandler.removeCallbacks(wakeRestartRunnable)
         mainHandler.removeCallbacks(blinkRunnable)
         mainHandler.removeCallbacks(mouthRunnable)
         breathAnimY?.cancel()

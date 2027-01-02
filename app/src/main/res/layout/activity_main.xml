@@ -4,7 +4,7 @@
     android:layout_height="match_parent"
     android:background="#070A14">
 
-    <!-- Full-body living animated avatar rig (idle / blink / talk) -->
+    <!-- Full-body upgraded 3D CGI living avatar rig (idle / blink / talk) -->
     <FrameLayout
         android:id="@+id/avatarRig"
         android:layout_width="match_parent"
@@ -69,7 +69,7 @@
                     android:id="@+id/modelBadge"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="v3.0 • gemini-3.5-flash-lite"
+                    android:text="v4.0 • gemini-3.5-flash-lite"
                     android:textColor="#7DD3FC"
                     android:textSize="11sp" />
             </LinearLayout>
@@ -101,15 +101,15 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_gravity="center_horizontal"
-            android:layout_marginTop="8dp"
+            android:layout_marginTop="6dp"
             android:background="@drawable/badge_bg"
-            android:paddingHorizontal="14dp"
-            android:paddingVertical="5dp"
+            android:paddingHorizontal="12dp"
+            android:paddingVertical="4dp"
             android:text="พร้อมคุยและรอแชทไร้ปุ่มแล้วค่ะ"
             android:textColor="#7DD3FC"
-            android:textSize="12sp" />
+            android:textSize="11.5sp" />
 
-        <!-- Open space so full-body Umi shines clearly -->
+        <!-- Open space so full-body 3D Umi shines clearly -->
         <View
             android:layout_width="match_parent"
             android:layout_height="0dp"
@@ -130,7 +130,7 @@
         <ScrollView
             android:id="@+id/chatScroll"
             android:layout_width="match_parent"
-            android:layout_height="120dp"
+            android:layout_height="112dp"
             android:layout_marginTop="6dp"
             android:background="#C20B1120"
             android:padding="10dp">
@@ -144,7 +144,7 @@
                 android:textSize="13sp" />
         </ScrollView>
 
-        <!-- Utility buttons -->
+        <!-- Utility buttons row -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -158,36 +158,49 @@
                 android:layout_weight="1"
                 android:backgroundTint="#D91E293B"
                 android:maxLines="1"
-                android:paddingHorizontal="6dp"
-                android:text="📸 กล้องแปล"
+                android:paddingHorizontal="4dp"
+                android:text="📸 แปลป้าย"
                 android:textColor="#E879F9"
-                android:textSize="11.5sp" />
+                android:textSize="10.5sp" />
+
+            <Button
+                android:id="@+id/bossTranslateBtn"
+                android:layout_width="0dp"
+                android:layout_height="40dp"
+                android:layout_marginStart="5dp"
+                android:layout_weight="1"
+                android:backgroundTint="#D91E293B"
+                android:maxLines="1"
+                android:paddingHorizontal="4dp"
+                android:text="🇰🇷 แปลบอส"
+                android:textColor="#FDE047"
+                android:textSize="10.5sp" />
 
             <Button
                 android:id="@+id/sharePhotoBtn"
                 android:layout_width="0dp"
                 android:layout_height="40dp"
-                android:layout_marginStart="6dp"
+                android:layout_marginStart="5dp"
                 android:layout_weight="1"
                 android:backgroundTint="#D91E293B"
                 android:maxLines="1"
-                android:paddingHorizontal="6dp"
+                android:paddingHorizontal="4dp"
                 android:text="📷 แชร์รูป"
                 android:textColor="#7DD3FC"
-                android:textSize="11.5sp" />
+                android:textSize="10.5sp" />
 
             <Button
                 android:id="@+id/weatherBtn"
                 android:layout_width="0dp"
                 android:layout_height="40dp"
-                android:layout_marginStart="6dp"
+                android:layout_marginStart="5dp"
                 android:layout_weight="1"
                 android:backgroundTint="#D91E293B"
                 android:maxLines="1"
-                android:paddingHorizontal="6dp"
+                android:paddingHorizontal="4dp"
                 android:text="🌧️ อากาศ"
                 android:textColor="#BAE6FD"
-                android:textSize="11.5sp" />
+                android:textSize="10.5sp" />
         </LinearLayout>
 
         <!-- Primary action buttons -->

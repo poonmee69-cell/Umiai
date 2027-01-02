@@ -11,8 +11,8 @@ android {
         applicationId = "com.lumiai.voice"
         minSdk = 26
         targetSdk = 34
-        versionCode = 4
-        versionName = "3.1"
+        versionCode = 5
+        versionName = "4.0"
     }
 
     buildTypes {

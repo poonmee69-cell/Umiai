@@ -86,11 +86,25 @@
             android:name=".UmiAlarmReceiver"
             android:exported="false" />
 
-        <!-- Foreground Service โหมดพับจอ/ย่อแอป สำหรับ Z Flip 6 -->
+        <!-- Foreground Service โหมดพับจอ/ย่อแอป + เรียกชื่อยูมิไร้ปุ่ม -->
         <service
             android:name=".UmiForegroundService"
             android:exported="false"
             android:foregroundServiceType="microphone" />
+
+        <!-- AccessibilityService สำหรับเลื่อนหน้าจอ / กดเปิดดู / ย้อนกลับ / ปิดแอป / ช่วยส่งแชท -->
+        <service
+            android:name=".UmiAccessibilityService"
+            android:exported="true"
+            android:label="Umi AI Controller"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service_config" />
+        </service>
 
         <!-- Service สำหรับดักอ่านและตอบกลับข้อความจาก LINE / Messenger / KakaoTalk -->
         <service
