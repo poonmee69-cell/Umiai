@@ -58,7 +58,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private lateinit var chatScroll: ScrollView
     private lateinit var chatBanner: TextView
     private lateinit var micBtn: Button
+    private lateinit var sendTextBtn: Button
     private lateinit var replyChatBtn: Button
+    private var pendingTextShareTarget: Pair<String?, String>? = null
     private lateinit var visionBtn: Button
     private lateinit var sharePhotoBtn: Button
     private lateinit var bossTranslateBtn: Button
@@ -165,6 +167,14 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     ?.trim()
                     .orEmpty()
                 if (spoken.isNotEmpty()) {
+                    val shareTarget = pendingTextShareTarget
+                    if (shareTarget != null) {
+                        pendingTextShareTarget = null
+                        val reply = openTextShareTo(shareTarget.first, shareTarget.second, spoken)
+                        appendLog("Umi AI: $reply")
+                        speak(reply)
+                        return@registerForActivityResult
+                    }
                     val bossMode = pendingBossMode
                     if (bossMode != null) {
                         pendingBossMode = null
@@ -203,6 +213,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         chatScroll = findViewById(R.id.chatScroll)
         chatBanner = findViewById(R.id.lineBanner)
         micBtn = findViewById(R.id.micBtn)
+        sendTextBtn = findViewById(R.id.sendTextBtn)
         replyChatBtn = findViewById(R.id.replyLineBtn)
         visionBtn = findViewById(R.id.visionBtn)
         sharePhotoBtn = findViewById(R.id.sharePhotoBtn)
@@ -214,6 +225,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         imgIdle = findViewById(R.id.imgIdle)
         imgBlink = findViewById(R.id.imgBlink)
         imgTalk = findViewById(R.id.imgTalk)
+        applySelectedOutfit()
         startLivingAnimations()
 
         updateModelBadge()
@@ -244,6 +256,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             launchCameraVision()
         }
 
+        sendTextBtn.setOnClickListener { showTextSharePicker() }
         sharePhotoBtn.setOnClickListener { showPhotoSharePicker() }
         bossTranslateBtn.setOnClickListener { showBossTranslatorDialog() }
         weatherBtn.setOnClickListener { checkWeather(announceOnlyIfRainOrSnow = false) }
@@ -283,6 +296,24 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         mainHandler.postDelayed(weatherRunnable, 15_000L)
     }
 
+    private val outfitNames = listOf(
+        "ชุดเกราะ 3D ไซไฟ (เดิม)",
+        "ชุดหน้าหนาวเกาหลี (ไหมพรมครีม)",
+        "ชุดฮูดดี้สบาย ๆ (ขาว-ฟ้า)"
+    )
+
+    private fun applySelectedOutfit() {
+        val idx = prefs.getInt("outfit_idx", 0).coerceIn(0, outfitNames.lastIndex)
+        val (idleRes, blinkRes, talkRes) = when (idx) {
+            1 -> Triple(R.drawable.outfit_winter_idle, R.drawable.outfit_winter_blink, R.drawable.outfit_winter_talk)
+            2 -> Triple(R.drawable.outfit_hoodie_idle, R.drawable.outfit_hoodie_blink, R.drawable.outfit_hoodie_talk)
+            else -> Triple(R.drawable.umi_idle, R.drawable.umi_blink, R.drawable.umi_talk)
+        }
+        imgIdle.setImageResource(idleRes)
+        imgBlink.setImageResource(blinkRes)
+        imgTalk.setImageResource(talkRes)
+    }
+
     private fun updateModelBadge() {
         val handsFree = prefs.getBoolean("hands_free_reply", true)
         val cloudVoice = prefs.getBoolean("use_cloud_tts", true)
@@ -290,7 +321,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         val voiceTag = if (cloudVoice) "เสียง AI" else "เสียงเครื่อง"
         val bgTag = if (prefs.getBoolean("bg_listen_mode", true)) " • พับจอ" else ""
         val wakeTag = if (prefs.getBoolean("wake_word_enabled", false)) " • เรียกชื่อ" else ""
-        modelBadge.text = "v4.3 • 3D • $modeTag • $voiceTag$bgTag$wakeTag"
+        modelBadge.text = "v4.5 • 3D • $modeTag • $voiceTag$bgTag$wakeTag"
     }
 
     private fun setupInAppSpeechRecognizer() {
@@ -1220,6 +1251,24 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
     }
 
+    private fun showTextSharePicker() {
+        val options = arrayOf("LINE", "Facebook Messenger", "KakaoTalk", "เลือกแอปอื่นเอง")
+        AlertDialog.Builder(this)
+            .setTitle("ส่งข้อความไปที่แอปไหนคะ?")
+            .setItems(options) { _, which ->
+                val target: Pair<String?, String> = when (which) {
+                    0 -> "jp.naver.line.android" to "LINE"
+                    1 -> "com.facebook.orca" to "Messenger"
+                    2 -> "com.kakao.talk" to "KakaoTalk"
+                    else -> null to "แอปแชท"
+                }
+                pendingTextShareTarget = target
+                startVoiceInput("พูดข้อความที่จะส่งเข้า ${target.second}...")
+            }
+            .setNegativeButton("ยกเลิก", null)
+            .show()
+    }
+
     private fun openTextShareTo(targetPkg: String?, appLabel: String, message: String): String {
         val sendIntent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
@@ -1476,6 +1525,18 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             )
             setSelection(prefs.getInt("persona_idx", 0).coerceIn(0, personas.lastIndex))
         }
+        val outfitLabel = TextView(this).apply {
+            text = "ชุดของยูมิ"
+            setPadding(0, 20, 0, 6)
+        }
+        val outfitSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(
+                this@MainActivity,
+                android.R.layout.simple_spinner_dropdown_item,
+                outfitNames
+            )
+            setSelection(prefs.getInt("outfit_idx", 0).coerceIn(0, outfitNames.lastIndex))
+        }
         val voiceLabel = TextView(this).apply {
             text = "โทนเสียง AI ธรรมชาติ (Gemini TTS)"
             setPadding(0, 20, 0, 6)
@@ -1542,6 +1603,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         layout.addView(input)
         layout.addView(personaLabel)
         layout.addView(personaSpinner)
+        layout.addView(outfitLabel)
+        layout.addView(outfitSpinner)
         layout.addView(voiceLabel)
         layout.addView(voiceSpinner)
         layout.addView(cloudTtsCheck)
@@ -1556,12 +1619,13 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         val scrollWrapper = ScrollView(this).apply { addView(layout) }
 
         AlertDialog.Builder(this)
-            .setTitle("ตั้งค่า Umi AI v4.3")
+            .setTitle("ตั้งค่า Umi AI v4.5")
             .setView(scrollWrapper)
             .setPositiveButton("บันทึก") { _, _ ->
                 prefs.edit()
                     .putString("gemini_api_key", input.text.toString().trim())
                     .putInt("persona_idx", personaSpinner.selectedItemPosition)
+                    .putInt("outfit_idx", outfitSpinner.selectedItemPosition)
                     .putString("gemini_voice", geminiVoices[voiceSpinner.selectedItemPosition])
                     .putBoolean("use_cloud_tts", cloudTtsCheck.isChecked)
                     .putBoolean("hands_free_reply", handsFreeCheck.isChecked)
@@ -1581,6 +1645,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 } else {
                     mainHandler.removeCallbacks(wakeRestartRunnable)
                 }
+                applySelectedOutfit()
                 updateModelBadge()
                 Toast.makeText(this, "บันทึกการตั้งค่าแล้วค่ะ", Toast.LENGTH_SHORT).show()
             }

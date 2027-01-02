@@ -69,7 +69,7 @@
                     android:id="@+id/modelBadge"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="v4.0 • gemini-3.5-flash-lite"
+                    android:text="v4.5 • gemini-3.5-flash-lite"
                     android:textColor="#7DD3FC"
                     android:textSize="11sp" />
             </LinearLayout>
@@ -217,22 +217,38 @@
                 android:layout_weight="1"
                 android:backgroundTint="#38BDF8"
                 android:maxLines="1"
-                android:text="🎤 พูดกับ Umi"
+                android:paddingHorizontal="6dp"
+                android:text="🎤 พูดคุย"
                 android:textColor="#06101F"
-                android:textSize="14sp"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <Button
+                android:id="@+id/sendTextBtn"
+                android:layout_width="0dp"
+                android:layout_height="52dp"
+                android:layout_marginStart="6dp"
+                android:layout_weight="1"
+                android:backgroundTint="#0EA5E9"
+                android:maxLines="1"
+                android:paddingHorizontal="6dp"
+                android:text="✉️ ส่งแชท"
+                android:textColor="#FFFFFF"
+                android:textSize="13sp"
                 android:textStyle="bold" />
 
             <Button
                 android:id="@+id/replyLineBtn"
                 android:layout_width="0dp"
                 android:layout_height="52dp"
-                android:layout_marginStart="8dp"
+                android:layout_marginStart="6dp"
                 android:layout_weight="1"
                 android:backgroundTint="#6366F1"
                 android:maxLines="1"
+                android:paddingHorizontal="6dp"
                 android:text="💬 ตอบแชท"
                 android:textColor="#FFFFFF"
-                android:textSize="14sp"
+                android:textSize="13sp"
                 android:textStyle="bold" />
         </LinearLayout>
     </LinearLayout>
