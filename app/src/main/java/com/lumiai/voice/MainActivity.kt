@@ -290,7 +290,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         val voiceTag = if (cloudVoice) "เสียง AI" else "เสียงเครื่อง"
         val bgTag = if (prefs.getBoolean("bg_listen_mode", true)) " • พับจอ" else ""
         val wakeTag = if (prefs.getBoolean("wake_word_enabled", false)) " • เรียกชื่อ" else ""
-        modelBadge.text = "v4.0 • 3D • $modeTag • $voiceTag$bgTag$wakeTag"
+        modelBadge.text = "v4.3 • 3D • $modeTag • $voiceTag$bgTag$wakeTag"
     }
 
     private fun setupInAppSpeechRecognizer() {
@@ -1164,13 +1164,13 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             audio.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.ADJUST_LOWER, android.media.AudioManager.FLAG_SHOW_UI)
             return "ลดเสียงให้แล้วค่ะ"
         }
-        if (t.contains("ปิดเสียง")) {
-            audio.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.ADJUST_MUTE, android.media.AudioManager.FLAG_SHOW_UI)
-            return "ปิดเสียงให้แล้วค่ะ"
-        }
         if (t.contains("เปิดเสียง")) {
             audio.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.ADJUST_UNMUTE, android.media.AudioManager.FLAG_SHOW_UI)
             return "เปิดเสียงให้แล้วค่ะ"
+        }
+        if (t.contains("ปิดเสียง") && !t.contains("เปิดเสียง")) {
+            audio.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.ADJUST_MUTE, android.media.AudioManager.FLAG_SHOW_UI)
+            return "ปิดเสียงให้แล้วค่ะ"
         }
 
         // หยุดเล่น / เล่นต่อ (YouTube / TikTok / Facebook Video)
@@ -1187,12 +1187,14 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
 
         // คำสั่งควบคุมหน้าจอผ่าน UmiAccessibilityService
+        val isCloseAppCmd = !t.contains("เปิด") && (
+            t.contains("ปิดเฟส") || t.contains("ปิดยูทูบ") || t.contains("ปิดติ๊กต๊อก") ||
+            t.contains("ปิดแอป") || t.contains("ปิดแอพ") || t.contains("กลับหน้าหลัก")
+        )
         val needsA11y = t.contains("เลื่อนลง") || t.contains("เลื่อนขึ้น") || t.contains("คลิปต่อไป") ||
             t.contains("ดูอันต่อไป") || t.contains("เปิดดูเรื่องนี้") || t.contains("เข้าดู") ||
             t.contains("ดูอันนี้") || t.contains("กดดู") || t.contains("ย้อนกลับ") ||
-            t.contains("กลับออก") || t.contains("กดกลับ") || t.contains("ปิดเฟส") ||
-            t.contains("ปิดยูทูบ") || t.contains("ปิดติ๊กต๊อก") || t.contains("ปิดแอป") ||
-            t.contains("ปิดแอพ") || t.contains("กลับหน้าหลัก")
+            t.contains("กลับออก") || t.contains("กดกลับ") || isCloseAppCmd
 
         if (!needsA11y) return null
         if (!UmiAccessibilityService.isEnabled()) {
@@ -1218,28 +1220,89 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
     }
 
-    private fun tryHandleSendFriendMessage(raw: String): String? {
-        val m = Regex("(?:ส่งข้อความหา|ทัก)\\s*(.+?)\\s*ว่า\\s*(.+)").find(raw.trim()) ?: return null
-        val friendName = m.groupValues[1].trim()
-        val msg = m.groupValues[2].trim()
-        if (friendName.isEmpty() || msg.isEmpty()) return null
-        if (!UmiAccessibilityService.isEnabled()) {
-            return "ยังไม่ได้เปิดสิทธิ์ควบคุมหน้าจอค่ะ เข้าปุ่มตั้งค่าแล้วเปิด Umi AI Controller เพื่อกดชื่อเพื่อนและส่งข้อความนะคะ"
+    private fun openTextShareTo(targetPkg: String?, appLabel: String, message: String): String {
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, message)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (targetPkg != null) setPackage(targetPkg)
         }
-        val clicked = UmiAccessibilityService.tapByText(friendName)
-        return if (clicked) {
-            mainHandler.postDelayed({
-                UmiAccessibilityService.typeAndSendMessage(msg)
-            }, 650L)
-            "กำลังเปิดแชท $friendName และส่งข้อความว่า $msg ค่ะ"
-        } else {
-            // ถ้าอยู่ในห้องแชทเพื่อนอยู่แล้ว ลองพิมพ์ส่งตรงเลย
-            if (UmiAccessibilityService.typeAndSendMessage(msg)) {
-                "ส่งข้อความว่า $msg ให้แล้วค่ะ"
+        return try {
+            val intentToStart = if (targetPkg != null) {
+                sendIntent
             } else {
-                "ยังไม่เห็นชื่อ $friendName บนหน้าจอค่ะ ลองเปิดหน้าแชท LINE / Messenger / KakaoTalk ให้เห็นชื่อเพื่อนก่อนนะคะ"
+                Intent.createChooser(sendIntent, "เลือกแอปส่งข้อความ").apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+            startActivity(intentToStart)
+            "เตรียมข้อความเข้า $appLabel ให้แล้วค่ะ เลือกชื่อเพื่อนแล้วกดส่งได้เลยนะคะ"
+        } catch (_: Exception) {
+            // ถ้าไม่เจอแพ็กเกจตรง ให้เปิดหน้าแชร์รวมแทน
+            try {
+                val fallback = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, message)
+                }
+                startActivity(Intent.createChooser(fallback, "เลือกแอปส่งข้อความ").apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                })
+                "เตรียมข้อความให้แล้วค่ะ เลือกเพื่อนแล้วกดส่งได้เลยนะคะ"
+            } catch (_: Exception) {
+                "เปิดหน้าส่งข้อความไม่สำเร็จค่ะ"
             }
         }
+    }
+
+    private fun tryHandleSendFriendMessage(raw: String): String? {
+        val trimmed = raw.trim()
+
+        // แบบที่ 1 (แม่นที่สุด 100%): "ส่งไลน์ว่า ...", "ส่งแมสเซนเจอร์ว่า ...", "ส่งกาเกาว่า ..."
+        val directShare = Regex("(?:ส่ง|ทัก|แชท)(?:ข้อความ)?(?:เข้า|ทาง|ใน)?\\s*(ไลน์|line|แมสเซนเจอร์|เมสเซนเจอร์|messenger|กาเกา|คาเคา|kakaotalk|kakao)\\s*ว่า\\s*(.+)", RegexOption.IGNORE_CASE).find(trimmed)
+        if (directShare != null) {
+            val appWord = directShare.groupValues[1].lowercase(Locale.ROOT)
+            val msg = directShare.groupValues[2].trim()
+            if (msg.isNotEmpty()) {
+                return when {
+                    appWord.contains("ไลน์") || appWord.contains("line") ->
+                        openTextShareTo("jp.naver.line.android", "LINE", msg)
+                    appWord.contains("แมส") || appWord.contains("เมส") || appWord.contains("messenger") ->
+                        openTextShareTo("com.facebook.orca", "Messenger", msg)
+                    appWord.contains("กาเกา") || appWord.contains("คาเคา") || appWord.contains("kakao") ->
+                        openTextShareTo("com.kakao.talk", "KakaoTalk", msg)
+                    else ->
+                        openTextShareTo(null, "แชท", msg)
+                }
+            }
+        }
+
+        // แบบที่ 2 (อยู่ในห้องแชทแล้ว): "พิมพ์ว่า ...", "ส่งว่า ..."
+        val typeOnly = Regex("^(?:พิมพ์ว่า|ส่งว่า|พิมพ์ข้อความว่า|ส่งข้อความว่า)\\s*(.+)").find(trimmed)
+        if (typeOnly != null) {
+            val msg = typeOnly.groupValues[1].trim()
+            if (msg.isNotEmpty()) {
+                if (UmiAccessibilityService.isEnabled() && UmiAccessibilityService.typeAndSendMessage(msg)) {
+                    return "พิมพ์ส่งข้อความว่า $msg ให้แล้วค่ะ"
+                }
+                return openTextShareTo(null, "แชท", msg)
+            }
+        }
+
+        // แบบเก่า (สำรอง): "ส่งข้อความหา <ชื่อ> ว่า <ข้อความ>" — ถ้าไม่เจอชื่อบนจอจะเด้งหน้าเลือกเพื่อนให้แทน
+        val legacy = Regex("(?:ส่งข้อความหา|ทัก)\\s*(.+?)\\s*ว่า\\s*(.+)").find(trimmed) ?: return null
+        val friendName = legacy.groupValues[1].trim()
+        val msg = legacy.groupValues[2].trim()
+        if (friendName.isEmpty() || msg.isEmpty()) return null
+        if (UmiAccessibilityService.isEnabled()) {
+            if (UmiAccessibilityService.tapByText(friendName)) {
+                mainHandler.postDelayed({ UmiAccessibilityService.typeAndSendMessage(msg) }, 650L)
+                return "กำลังเปิดแชท $friendName และส่งข้อความว่า $msg ค่ะ"
+            }
+            if (UmiAccessibilityService.typeAndSendMessage(msg)) {
+                return "ส่งข้อความว่า $msg ให้แล้วค่ะ"
+            }
+        }
+        return openTextShareTo(null, "แชท", msg)
     }
 
     private fun tryHandleAppLaunchCommand(raw: String): String? {
@@ -1493,7 +1556,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         val scrollWrapper = ScrollView(this).apply { addView(layout) }
 
         AlertDialog.Builder(this)
-            .setTitle("ตั้งค่า Umi AI v4.0")
+            .setTitle("ตั้งค่า Umi AI v4.3")
             .setView(scrollWrapper)
             .setPositiveButton("บันทึก") { _, _ ->
                 prefs.edit()
